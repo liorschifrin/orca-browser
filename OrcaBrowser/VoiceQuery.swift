@@ -201,6 +201,8 @@ final class VoiceQuery {
     private static let activationDistance: CGFloat = 16
 
     let speech = VoiceSearch()
+    /// The search will open in an incognito tab, so nothing about it is saved.
+    var isPrivate = false
     private let settings: AppSettings
 
     init(settings: AppSettings? = nil) {
@@ -268,7 +270,7 @@ final class VoiceQuery {
         awaitingFirstExit = true
         selectionFeedback.prepare()
         isPresented = true
-        speech.begin(provider: settings.voiceSearchProvider)
+        speech.begin(provider: settings.voiceSearchProvider, dictation: settings.openAIDictation, isPrivate: isPrivate)
         if !speech.isBusy { isPresented = false }
     }
 

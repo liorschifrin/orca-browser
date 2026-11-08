@@ -202,6 +202,19 @@ struct BrowserView: View {
         .coordinateSpace(name: "voiceQueryScreen")
         .onGeometryChange(for: CGSize.self) { $0.size } action: { voiceQuery.screenSize = $0 }
         .cancelsVoiceSearchWhenInterrupted(voiceQuery.speech)
+        .keepsDictationWhenInterrupted(Dictation.shared)
+        .onAppear { DictationWindow.install() }
+        // What is typed in the search field is private too once its Incognito
+        // switch is on, even before the tab exists.
+        .onChange(of: isSearching, initial: true) { Dictation.shared.hidesFloatingButton = isSearching }
+        .onChange(of: voiceQuery.isPrivate || (isSearching && searchIsIncognito), initial: true) { _, isPrivate in
+            Dictation.shared.isPrivate = isPrivate
+        }
+        // Same rule as `BrowserStore.open`: a search opens privately in the
+        // incognito window, or from an incognito tab.
+        .onChange(of: store.space == .incognito || store.selectedTab?.isIncognito == true, initial: true) { _, isPrivate in
+            voiceQuery.isPrivate = isPrivate
+        }
         .onChange(of: voiceQuery.speech.state) {
             if voiceQuery.speech.state == .idle { voiceQuery.isPresented = false }
         }

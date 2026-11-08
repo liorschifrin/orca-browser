@@ -1,0 +1,524 @@
+import AVFoundation
+import SwiftUI
+import UIKit
+
+/// Dictation into whatever has the keyboard: the address field, a text box on
+/// a web page, a field in Settings.
+///
+/// The words go in through the same `insertText` the keyboard uses, so it
+/// works for any field without that field knowing about it, web pages
+/// included. Hold the mic and let go to finish, or tap once to start and tap
+/// again to stop. Slide away from the mic before letting go, or tap the x, to
+/// cancel.
+///
+/// If the app is interrupted mid-dictation (it goes to the background, a call
+/// comes in) what was said is kept, in memory, and offered back as "Insert".
+@MainActor @Observable
+final class Dictation {
+    static let shared = Dictation()
+
+    /// Held at least this long, letting go stops. Shorter is a tap, and
+    /// dictation carries on until the next tap.
+    static let holdThreshold: TimeInterval = 0.4
+    /// Stops a little before the recording limit so nothing is thrown away.
+    private static let stopAfter = VoiceSearchPurpose.dictation.limit - .seconds(5)
+    /// Sliding this far from the mic before letting go cancels.
+    static let cancelDistance: CGFloat = 80
+
+    enum Release { case stop, keepListening }
+
+    static func release(heldFor seconds: TimeInterval) -> Release {
+        seconds >= holdThreshold ? .stop : .keepListening
+    }
+
+    let speech = VoiceSearch()
+    let settings: AppSettings
+    /// The text field belongs to an incognito tab or window, so audio stays
+    /// on the device.
+    var isPrivate = false {
+        // Whatever was saved belongs to the other side.
+        didSet { if isPrivate != oldValue { savedText = nil } }
+    }
+    /// What was said when the app was interrupted, waiting for "Insert".
+    private(set) var savedText: String?
+    /// The search field has a mic of its own, so the floating one steps aside.
+    var hidesFloatingButton = false
+    /// Where the keyboard starts, in the overlay window; `nil` while it's down.
+    private(set) var keyboardTop: CGFloat?
+    /// A field that takes text has the keyboard (not a password field).
+    private(set) var canDictate = false
+    private(set) var keepsListening = false
+    @ObservationIgnored weak var window: UIWindow?
+    @ObservationIgnored private var pressStarted: Date?
+    @ObservationIgnored private var stopsOnRelease = false
+    @ObservationIgnored private weak var target: UIResponder?
+    @ObservationIgnored private var autoStop: Task<Void, Never>?
+    @ObservationIgnored private var wasInterrupted = false
+    @ObservationIgnored private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+
+    init(settings: AppSettings? = nil) {
+        self.settings = settings ?? .shared
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] note in
+            let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+            MainActor.assumeIsolated { self?.keyboardMoved(to: frame) }
+        }
+        for name in [UITextField.textDidBeginEditingNotification, UITextView.textDidBeginEditingNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshTarget() }
+            }
+        }
+    }
+
+    var isEnabled: Bool { settings.showsDictationMic }
+    /// Stays up while it is listening, even if the keyboard flickers.
+    var showsFloatingButton: Bool {
+        isEnabled && !hidesFloatingButton && keyboardTop != nil && (canDictate || speech.isBusy)
+    }
+
+    // MARK: Keyboard
+
+    private func keyboardMoved(to frame: CGRect?) {
+        guard let frame, let window else { return }
+        let local = window.screen.coordinateSpace.convert(frame, to: window.coordinateSpace)
+        keyboardTop = frame.height > 1 && local.minY < window.bounds.height - 1 ? local.minY : nil
+        refreshTarget()
+    }
+
+    /// Looks again at what has the keyboard, once UIKit has settled on it.
+    private func refreshTarget() {
+        Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            canDictate = keyboardTop != nil && Self.currentFirstResponder().map(Self.accepts) == true
+        }
+    }
+
+    // MARK: Gesture
+
+    func pressBegan() {
+        if speech.isBusy {
+            // Already listening from an earlier tap: this press stops it.
+            if keepsListening { stopsOnRelease = true }
+            return
+        }
+        guard let responder = Self.currentFirstResponder(), Self.accepts(responder) else {
+            canDictate = false
+            return
+        }
+        target = responder
+        keepsListening = false
+        stopsOnRelease = false
+        wasInterrupted = false
+        savedText = nil
+        pressStarted = .now
+        speech.begin(
+            provider: settings.voiceSearchProvider, dictation: settings.textDictation,
+            isPrivate: isPrivate, purpose: .dictation
+        )
+        guard speech.isBusy else { return }
+        autoStop?.cancel()
+        autoStop = Task {
+            try? await Task.sleep(for: Self.stopAfter)
+            if !Task.isCancelled, speech.state == .recording { stop() }
+        }
+    }
+
+    func pressEnded(cancelled: Bool = false) {
+        if cancelled {
+            cancel()
+            return
+        }
+        if stopsOnRelease {
+            stopsOnRelease = false
+            stop()
+            return
+        }
+        guard speech.isBusy, let started = pressStarted else { return }
+        pressStarted = nil
+        switch Self.release(heldFor: Date().timeIntervalSince(started)) {
+        case .stop: stop()
+        case .keepListening: keepsListening = true
+        }
+    }
+
+    /// For VoiceOver and anyone who can't hold: one action each way.
+    func toggle() {
+        if speech.isBusy {
+            stop()
+        } else {
+            pressBegan()
+            keepsListening = speech.isBusy
+        }
+    }
+
+    private func stop() {
+        keepsListening = false
+        autoStop?.cancel()
+        let target = target
+        speech.finish { [weak self] text in self?.deliver(text, into: target) }
+    }
+
+    /// Throws away what was said so far.
+    func cancel() {
+        autoStop?.cancel()
+        keepsListening = false
+        stopsOnRelease = false
+        pressStarted = nil
+        speech.cancel()
+    }
+
+    // MARK: Interruptions
+
+    /// The app went to the background or the system took the microphone. A
+    /// brief look away (the notification shade) doesn't come here.
+    func interrupt() {
+        guard speech.isBusy else { return }
+        autoStop?.cancel()
+        keepsListening = false
+        stopsOnRelease = false
+        pressStarted = nil
+        switch speech.state {
+        case .idle, .preparing, .downloading:
+            // Nothing has been said yet.
+            speech.cancel()
+        case .recording where speech.hasLivePreview:
+            // The words are already on hand.
+            let words = speech.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            speech.cancel()
+            if !words.isEmpty { keep(words) }
+        case .recording:
+            // A recording is only transcribed after it ends: end it now and
+            // let that finish in the background.
+            wasInterrupted = true
+            holdInBackground()
+            speech.finish { [weak self] text in self?.deliver(text, into: nil) }
+        case .transcribing:
+            wasInterrupted = true
+            holdInBackground()
+        }
+    }
+
+    /// Keeps the app running long enough to get the text back.
+    private func holdInBackground() {
+        guard backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Dictation") { [weak self] in
+            MainActor.assumeIsolated { self?.endBackgroundTask() }
+        }
+        Task {
+            while speech.isBusy { try? await Task.sleep(for: .milliseconds(250)) }
+            endBackgroundTask()
+        }
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
+    }
+
+    // MARK: Inserting
+
+    /// Text that arrives after an interruption is offered rather than typed
+    /// into whatever field happens to be around.
+    private func deliver(_ text: String, into target: UIResponder?) {
+        if wasInterrupted {
+            keep(text)
+        } else if !insert(text, into: target?.isFirstResponder == true ? target : Self.currentFirstResponder()) {
+            speech.errorMessage = "Tap a text field first, then dictate."
+        }
+    }
+
+    @discardableResult
+    private func insert(_ text: String, into responder: UIResponder?) -> Bool {
+        guard let responder, Self.accepts(responder), let input = responder as? UIKeyInput else { return false }
+        input.insertText((Self.needsLeadingSpace(in: responder) ? " " : "") + text)
+        return true
+    }
+
+    func insertSaved() {
+        insertSaved(into: Self.currentFirstResponder())
+    }
+
+    func insertSaved(into responder: UIResponder?) {
+        guard let text = savedText else { return }
+        if insert(text, into: responder) {
+            savedText = nil
+        } else {
+            speech.errorMessage = "Tap a text field first, then tap Insert."
+        }
+    }
+
+    func discardSaved() {
+        savedText = nil
+    }
+
+    /// Holds what was said for "Insert".
+    func keep(_ text: String) {
+        savedText = text
+    }
+
+    /// Dictating twice in a row shouldn't run the words together.
+    static func needsLeadingSpace(in responder: UIResponder) -> Bool {
+        guard let input = responder as? UITextInput,
+              let selection = input.selectedTextRange, selection.isEmpty,
+              let before = input.position(from: selection.start, offset: -1),
+              let range = input.textRange(from: before, to: selection.start),
+              let previous = input.text(in: range)?.last else { return false }
+        return !previous.isWhitespace
+    }
+
+    /// Anything that takes typed text, except a password field.
+    static func accepts(_ responder: UIResponder) -> Bool {
+        guard responder is UIKeyInput else { return false }
+        let traits = responder as? UITextInputTraits
+        return traits?.isSecureTextEntry != true
+    }
+
+    /// Whatever has the keyboard right now, found by asking the responder
+    /// chain: the first responder is the only one that answers.
+    static func currentFirstResponder() -> UIResponder? {
+        found = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.orcaReportAsFirstResponder), to: nil, from: nil, for: nil)
+        return found
+    }
+
+    fileprivate static weak var found: UIResponder?
+}
+
+extension UIResponder {
+    @objc fileprivate func orcaReportAsFirstResponder() {
+        Dictation.found = self
+    }
+}
+
+// MARK: - Views
+
+/// The mic. Hold to talk and let go to finish, or tap to start and tap to
+/// stop. Slide away before letting go to cancel.
+struct DictationMicButton: View {
+    enum Style { case floating, inline }
+
+    let dictation: Dictation
+    var style = Style.floating
+    @State private var isPressed = false
+    @State private var willCancel = false
+
+    var body: some View {
+        let state = dictation.speech.state
+        let active = state == .preparing || state == .recording || state == .downloading
+        Group {
+            switch style {
+            case .floating:
+                icon(active: active, transcribing: state == .transcribing)
+                    .frame(width: 52, height: 52)
+                    .background(background(active: active), in: .circle)
+                    .shadow(color: .black.opacity(0.2), radius: 8, y: 2)
+            case .inline:
+                icon(active: active, transcribing: state == .transcribing)
+                    .frame(minWidth: 36, minHeight: 44)
+            }
+        }
+        .contentShape(Rectangle())
+        .scaleEffect(active ? 1.08 : 1)
+        .animation(.easeOut(duration: 0.15), value: active)
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    if !isPressed {
+                        isPressed = true
+                        dictation.pressBegan()
+                    }
+                    willCancel = Self.isFar(value.translation)
+                }
+                .onEnded { value in
+                    isPressed = false
+                    willCancel = false
+                    dictation.pressEnded(cancelled: Self.isFar(value.translation))
+                }
+        )
+        .accessibilityElement()
+        .accessibilityLabel("Dictate")
+        .accessibilityValue(active ? "Listening" : "")
+        .accessibilityHint("Hold to talk, or tap to start and tap again to stop")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { dictation.toggle() }
+        .accessibilityAction(named: "Cancel dictation") { dictation.cancel() }
+    }
+
+    private static func isFar(_ translation: CGSize) -> Bool {
+        hypot(translation.width, translation.height) > Dictation.cancelDistance
+    }
+
+    private func background(active: Bool) -> AnyShapeStyle {
+        if willCancel { return AnyShapeStyle(Color.gray) }
+        return active ? AnyShapeStyle(Color.red) : AnyShapeStyle(.regularMaterial)
+    }
+
+    @ViewBuilder
+    private func icon(active: Bool, transcribing: Bool) -> some View {
+        if transcribing {
+            ProgressView()
+        } else if willCancel {
+            Image(systemName: "xmark")
+                .font(.system(size: style == .floating ? 22 : 18, weight: .semibold))
+                .foregroundStyle(style == .floating ? Color.white : Color.secondary)
+        } else {
+            Image(systemName: active ? "mic.fill" : "mic")
+                .font(.system(size: style == .floating ? 22 : 18, weight: .medium))
+                .foregroundStyle(active ? (style == .floating ? Color.white : Color.red) : (style == .floating ? Color.primary : Color.secondary))
+        }
+    }
+}
+
+/// Everything dictation draws: the floating mic above the keyboard, a note at
+/// the top of the screen with the words as they come in (and a way to cancel),
+/// and what was saved when the app was interrupted.
+private struct DictationOverlay: View {
+    let dictation: Dictation
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            note
+                .padding(.horizontal, 24)
+                .padding(.top, (dictation.window?.safeAreaInsets.top ?? 0) + 6)
+                .frame(maxWidth: .infinity, alignment: .top)
+            if dictation.showsFloatingButton, let top = dictation.keyboardTop {
+                DictationMicButton(dictation: dictation)
+                    .padding(.trailing, 14)
+                    .padding(.top, max(0, top - 52 - 12))
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: dictation.keyboardTop)
+        .animation(.easeOut(duration: 0.2), value: dictation.showsFloatingButton)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // The keyboard's position is in window coordinates, so lay out in them.
+        .ignoresSafeArea()
+        .task(id: dictation.speech.errorMessage) {
+            guard dictation.speech.errorMessage != nil else { return }
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { dictation.speech.errorMessage = nil }
+        }
+        .task(id: dictation.speech.notice) {
+            guard dictation.speech.notice != nil else { return }
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { dictation.speech.notice = nil }
+        }
+    }
+
+    @ViewBuilder
+    private var note: some View {
+        if let error = dictation.speech.errorMessage {
+            card { Text(error).foregroundStyle(.red) }
+                .allowsHitTesting(false)
+        } else if dictation.speech.isBusy {
+            let words = dictation.speech.transcript
+            card {
+                HStack(spacing: 8) {
+                    Text(words.isEmpty ? dictation.speech.status ?? "" : words)
+                    Button {
+                        dictation.cancel()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                            .frame(minWidth: 36, minHeight: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel dictation")
+                }
+            }
+        } else if let notice = dictation.speech.notice {
+            card { Text(notice) }
+                .allowsHitTesting(false)
+        } else if let saved = dictation.savedText {
+            card {
+                VStack(spacing: 8) {
+                    Text("Dictation saved")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(saved).lineLimit(3)
+                    HStack(spacing: 10) {
+                        Button("Insert") { dictation.insertSaved() }
+                            .buttonStyle(.borderedProminent)
+                        Button("Discard", role: .destructive) { dictation.discardSaved() }
+                            .buttonStyle(.bordered)
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .font(.subheadline)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(.regularMaterial, in: .rect(cornerRadius: 18))
+    }
+}
+
+/// Ends the dictation, keeping what was said, when the app goes to the
+/// background or the system takes the microphone. Looking away briefly (the
+/// notification shade, Control Center) doesn't.
+private struct DictationLifecycle: ViewModifier {
+    let dictation: Dictation
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: scenePhase) {
+                if scenePhase == .background { dictation.interrupt() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.didBecomeInactiveNotification)) { notification in
+                if let context = notification.userInfo?[AVAudioSession.deactivationContextKey]
+                    as? AVAudioSession.DeactivationContext, context.source == .system {
+                    dictation.interrupt()
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { notification in
+                if notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                    == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                    dictation.interrupt()
+                }
+            }
+    }
+}
+
+extension View {
+    func keepsDictationWhenInterrupted(_ dictation: Dictation) -> some View {
+        modifier(DictationLifecycle(dictation: dictation))
+    }
+}
+
+/// A window above everything (sheets included) that only the mic can touch.
+@MainActor
+enum DictationWindow {
+    private static var window: UIWindow?
+
+    static func install() {
+        let dictation = Dictation.shared
+        guard window == nil,
+              let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { return }
+        let overlay = PassthroughWindow(windowScene: scene)
+        overlay.windowLevel = .normal + 1
+        overlay.backgroundColor = .clear
+        let host = UIHostingController(rootView: DictationOverlay(dictation: dictation))
+        host.view.backgroundColor = .clear
+        overlay.rootViewController = host
+        // Visible, but never the key window: the keyboard stays with the field.
+        overlay.isHidden = false
+        window = overlay
+        dictation.window = overlay
+    }
+
+    private final class PassthroughWindow: UIWindow {
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            let view = super.hitTest(point, with: event)
+            return view === rootViewController?.view ? nil : view
+        }
+    }
+}

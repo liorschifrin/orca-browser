@@ -15,6 +15,39 @@ enum VoiceSearchProvider: String, CaseIterable, Identifiable {
         case .openAI: "OpenAI"
         }
     }
+
+    /// Incognito never sends audio anywhere: it always uses the on-device model.
+    func used(inIncognito isPrivate: Bool) -> VoiceSearchProvider {
+        isPrivate ? .apple : self
+    }
+}
+
+/// What the words will be used for.
+enum VoiceSearchPurpose {
+    /// A web search: sentence periods are dropped and it stops after 2 minutes.
+    case search
+    /// Text typed into a field: punctuation stays and it can run for 10 minutes.
+    case dictation
+
+    /// A safety net for a recording that was started and forgotten (it keeps
+    /// the microphone on, and live OpenAI dictation bills by the minute).
+    var limit: Duration {
+        switch self {
+        case .search: .seconds(120)
+        case .dictation: .seconds(600)
+        }
+    }
+
+    var limitMessage: String {
+        switch self {
+        case .search: "Voice searches are limited to 2 minutes. Start voice search again to try again."
+        case .dictation: "Dictation is limited to 10 minutes. Start it again to carry on."
+        }
+    }
+
+    func clean(_ text: String) -> String {
+        self == .search ? SpeechTranscript.searchQuery(text) : text
+    }
 }
 
 @MainActor
@@ -26,8 +59,13 @@ final class VoiceSearch {
 
     private(set) var state = State.idle
     var errorMessage: String?
+    /// Something worth saying that isn't an error, such as "used on-device".
+    var notice: String?
+    /// OpenAI failed or was too slow and the recording is being transcribed
+    /// on this device instead.
+    private(set) var isFallingBack = false
     private var recorder: AVAudioRecorder?
-    private var liveSession: LiveSpeechSession?
+    private var liveSession: (any LiveTranscribing)?
     private(set) var transcript = ""
     private var recordingURL: URL?
     private var operation: Task<Void, Never>?
@@ -35,6 +73,9 @@ final class VoiceSearch {
     private var sessionID: UUID?
     private var isHolding = false
     private var provider = VoiceSearchProvider.apple
+    private var dictation = OpenAIDictationOptions()
+    private var isPrivate = false
+    private var purpose = VoiceSearchPurpose.search
     private var previousAudioConfiguration: AudioConfiguration?
 
     nonisolated private struct AudioConfiguration: Sendable {
@@ -49,25 +90,37 @@ final class VoiceSearch {
 
     var isBusy: Bool { state != .idle }
 
+    /// The words so far are in `transcript` while it listens (Apple's and live
+    /// OpenAI), as opposed to a recording that is only transcribed afterwards.
+    var hasLivePreview: Bool { liveSession != nil }
+
     var status: String? {
         switch state {
         case .idle: nil
         case .preparing: "Allow microphone access, then hold to talk."
-        case .recording: "Listening… Release to search."
-        case .transcribing: "Transcribing…"
+        case .recording: purpose == .search ? "Listening… Release to search." : "Listening…"
+        case .transcribing: isFallingBack ? "OpenAI didn't answer. Using on-device speech…" : "Transcribing…"
         case .downloading: "Downloading Apple's speech model…"
         }
     }
 
-    func begin(provider: VoiceSearchProvider) {
+    func begin(
+        provider chosen: VoiceSearchProvider, dictation: OpenAIDictationOptions, isPrivate: Bool,
+        purpose: VoiceSearchPurpose = .search
+    ) {
         guard !isBusy else { return }
         errorMessage = nil
+        notice = nil
         transcript = ""
+        let provider = chosen.used(inIncognito: isPrivate)
         if provider == .openAI, VoiceSearchCredentials.apiKey == nil {
             errorMessage = "Add your OpenAI API key in Settings, or choose Apple on-device dictation."
             return
         }
         self.provider = provider
+        self.dictation = dictation
+        self.isPrivate = isPrivate
+        self.purpose = purpose
         isHolding = true
         state = .preparing
         let identifier = UUID()
@@ -89,17 +142,37 @@ final class VoiceSearch {
 
     private func startRecording(_ identifier: UUID) {
         operation = Task {
+            let onPreview: (String) -> Void = { [weak owner = self] text in
+                guard owner?.sessionID == identifier else { return }
+                guard let owner else { return }
+                owner.transcript = owner.purpose.clean(text)
+            }
+            let onError: (Error) -> Void = { [weak owner = self] error in
+                guard owner?.sessionID == identifier else { return }
+                owner?.fail(error.localizedDescription)
+            }
+            if provider == .openAI, dictation.mode == .live {
+                guard let apiKey = VoiceSearchCredentials.apiKey else {
+                    fail("Add your OpenAI API key in Settings first.")
+                    return
+                }
+                // Connecting and starting the audio session each take a
+                // moment, so they run side by side.
+                let live = OpenAILiveSession(apiKey: apiKey, options: dictation)
+                liveSession = live
+                live.connect(onPreview: onPreview, onError: onError)
+            }
             if provider == .apple {
                 do {
                     guard SpeechTranscriber.isAvailable,
                           let locale = await SpeechTranscriber.supportedLocale(
                             equivalentTo: Locale(identifier: Locale.preferredLanguages.first ?? Locale.current.identifier)
                           ) else {
-                        throw VoiceSearchError.message("Apple's on-device speech model isn't available for this device or language. Try OpenAI in Settings.")
+                        throw VoiceSearchError.message("Apple's on-device speech model isn't available for this device or language.\(isPrivate ? "" : " Try OpenAI in Settings.")")
                     }
                     try Task.checkCancellation()
                     guard sessionID == identifier, isHolding else { return }
-                    let live = LiveSpeechSession(locale: locale)
+                    let live = LiveSpeechSession(locale: locale, stripsSentencePeriods: purpose == .search)
                     liveSession = live
                     try await live.prepare {
                         if sessionID == identifier { state = .downloading }
@@ -128,13 +201,7 @@ final class VoiceSearch {
             previousAudioConfiguration = previous
             do {
                 if let liveSession {
-                    try await liveSession.start(onPreview: { [weak owner = self] text in
-                        guard owner?.sessionID == identifier else { return }
-                        owner?.transcript = text
-                    }, onError: { [weak owner = self] error in
-                        guard owner?.sessionID == identifier else { return }
-                        owner?.fail(error.localizedDescription)
-                    })
+                    try await liveSession.start(onPreview: onPreview, onError: onError)
                     guard !Task.isCancelled, sessionID == identifier, isHolding else {
                         liveSession.cancel()
                         return
@@ -157,7 +224,11 @@ final class VoiceSearch {
                 }
             } catch {
                 guard !Task.isCancelled, sessionID == identifier else { return }
-                fail("Couldn't start recording. Check your microphone and try again.")
+                if error is VoiceSearchError {
+                    fail(error.localizedDescription)
+                } else {
+                    fail("Couldn't start recording. Check your microphone and try again.")
+                }
                 return
             }
             state = .recording
@@ -166,9 +237,9 @@ final class VoiceSearch {
             operation = nil
             recordingLimit = Task {
                 do {
-                    try await Task.sleep(for: .seconds(30))
+                    try await Task.sleep(for: purpose.limit)
                     guard sessionID == identifier else { return }
-                    fail("Voice searches are limited to 30 seconds. Start voice search again to try again.")
+                    fail(purpose.limitMessage)
                 } catch {}
             }
         }
@@ -225,9 +296,13 @@ final class VoiceSearch {
         }
         state = .transcribing
         let selectedProvider = provider
+        let options = dictation
+        let purpose = purpose
         operation = Task {
             defer {
                 if let url { try? FileManager.default.removeItem(at: url) }
+                live?.discardRecording()
+                isFallingBack = false
                 if sessionID == identifier {
                     recordingURL = nil
                     liveSession = nil
@@ -243,12 +318,11 @@ final class VoiceSearch {
                     guard let live else { throw VoiceSearchError.message("Speech recognition didn't start.") }
                     transcript = try await live.finish()
                 case .openAI:
-                    guard let url else { throw VoiceSearchError.message("The recording couldn't be found.") }
-                    transcript = try await OpenAITranscription.transcribe(url)
+                    transcript = try await transcribeWithOpenAI(live: live, url: url, options: options, duration: duration)
                 }
                 try Task.checkCancellation()
                 guard sessionID == identifier else { return }
-                let query = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                let query = purpose.clean(transcript.trimmingCharacters(in: .whitespacesAndNewlines))
                 guard !query.isEmpty else { return }
                 state = .idle
                 onTranscript(query)
@@ -258,6 +332,82 @@ final class VoiceSearch {
                 errorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// Sends the recording to OpenAI (or commits the live stream) and writes
+    /// the request, with what it cost, to the log. If OpenAI fails or is too
+    /// slow, the same audio is transcribed on this device instead.
+    private func transcribeWithOpenAI(
+        live: (any LiveTranscribing)?, url: URL?, options: OpenAIDictationOptions, duration: TimeInterval
+    ) async throws -> String {
+        let released = Date()
+        var seconds = duration
+        do {
+            let transcript: String
+            if let live {
+                transcript = try await live.finish()
+                seconds = live.duration
+            } else {
+                guard let url else { throw VoiceSearchError.message("The recording couldn't be found.") }
+                let limit = options.fallsBackToOnDevice ? OpenAIDictationOptions.fallbackTimeout(forAudio: duration) : nil
+                let result = try await withinTime(limit) {
+                    try await OpenAITranscription.transcribe(url, options: options)
+                }
+                transcript = result.text
+                seconds = result.seconds ?? duration
+            }
+            logOpenAIRequest(options, seconds: seconds, since: released, transcript: transcript, error: nil)
+            return transcript
+        } catch {
+            // A cancelled request never finished, so it isn't logged.
+            if error is CancellationError || Task.isCancelled { throw error }
+            if options.fallsBackToOnDevice, let audio = live?.recordedAudioURL ?? url {
+                isFallingBack = true
+                let text = try? await OnDeviceTranscription.transcribe(audio)
+                try Task.checkCancellation()
+                if let text {
+                    logOpenAIRequest(options, seconds: seconds, since: released, transcript: text, error: error, fellBack: true)
+                    notice = "OpenAI didn't answer, so this was transcribed on your iPhone instead."
+                    return text
+                }
+            }
+            logOpenAIRequest(options, seconds: seconds, since: released, transcript: nil, error: error)
+            throw error
+        }
+    }
+
+    private var timedOut = false
+
+    /// Runs `operation`, cancelling it and throwing once `limit` has passed.
+    /// With no limit it simply runs.
+    private func withinTime<T>(_ limit: Duration?, _ operation: @escaping () async throws -> T) async throws -> T {
+        guard let limit else { return try await operation() }
+        timedOut = false
+        let work = Task { try await operation() }
+        let timer = Task {
+            try? await Task.sleep(for: limit)
+            if !Task.isCancelled {
+                timedOut = true
+                work.cancel()
+            }
+        }
+        defer { timer.cancel() }
+        do {
+            return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+        } catch {
+            if timedOut { throw VoiceSearchError.message("OpenAI didn't answer in time. It may still charge for the request.") }
+            throw error
+        }
+    }
+
+    private func logOpenAIRequest(
+        _ options: OpenAIDictationOptions, seconds: TimeInterval, since released: Date,
+        transcript: String?, error: Error?, fellBack: Bool = false
+    ) {
+        OpenAIRequestLog.shared.add(OpenAIRequest(
+            options: options, seconds: seconds, latency: Date().timeIntervalSince(released),
+            transcript: transcript, error: error, fellBack: fellBack
+        ))
     }
 
     func cancel() {
@@ -306,19 +456,32 @@ enum VoiceSearchError: LocalizedError {
 }
 
 private enum OpenAITranscription {
-    static func transcribe(_ url: URL) async throws -> String {
+    struct Result {
+        let text: String
+        /// The audio length OpenAI reports, when it reports one.
+        let seconds: Double?
+    }
+
+    static func transcribe(_ url: URL, options: OpenAIDictationOptions) async throws -> Result {
         guard let apiKey = VoiceSearchCredentials.apiKey else {
             throw VoiceSearchError.message("Add your OpenAI API key in Settings first.")
         }
         let boundary = "VoiceSearch-\(UUID().uuidString)"
         var body = Data()
-        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngpt-transcribe\r\n".utf8))
+        func field(_ name: String, _ value: String) {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        field("model", options.mode.model)
+        for language in options.languages { field("languages[]", language.rawValue) }
+        if let prompt = options.promptText { field("prompt", prompt) }
+        for keyword in options.keywords { field("keywords[]", keyword) }
         body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"search.m4a\"\r\nContent-Type: audio/mp4\r\n\r\n".utf8))
         body.append(try Data(contentsOf: url))
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         var request = URLRequest(url: URL(string: "https://api.openai.com/v1/audio/transcriptions")!)
         request.httpMethod = "POST"
-        request.timeoutInterval = 60
+        // Long recordings take OpenAI a while to transcribe.
+        request.timeoutInterval = 120
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         let (data, response) = try await URLSession.shared.upload(for: request, from: body)
@@ -334,8 +497,13 @@ private enum OpenAITranscription {
             }
             throw VoiceSearchError.message(message)
         }
-        struct Transcript: Decodable { let text: String }
-        return try JSONDecoder().decode(Transcript.self, from: data).text
+        struct Transcript: Decodable {
+            struct Usage: Decodable { let seconds: Double? }
+            let text: String
+            let usage: Usage?
+        }
+        let transcript = try JSONDecoder().decode(Transcript.self, from: data)
+        return Result(text: transcript.text, seconds: transcript.usage?.seconds)
     }
 }
 

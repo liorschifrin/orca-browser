@@ -17,6 +17,33 @@ final class AppSettings {
         set { searchSites.apply(newValue) }
     }
 
+    private static let openAIDictationKey = "openAIDictation"
+    private static let textDictationKey = "openAITextDictation"
+    private static let showsDictationMicKey = "showsDictationMic"
+
+    /// Shows the mic that dictates into any text field. On by default.
+    var showsDictationMic: Bool {
+        didSet { defaults.set(showsDictationMic, forKey: Self.showsDictationMicKey) }
+    }
+
+    /// What to try with OpenAI dictation: standard or live, and the prompt,
+    /// keywords and delay that go with it.
+    var openAIDictation: OpenAIDictationOptions {
+        didSet {
+            if let data = try? JSONEncoder().encode(openAIDictation) {
+                defaults.set(data, forKey: Self.openAIDictationKey)
+            }
+        }
+    }
+
+    var textDictation: OpenAIDictationOptions {
+        didSet {
+            if let data = try? JSONEncoder().encode(textDictation) {
+                defaults.set(data, forKey: Self.textDictationKey)
+            }
+        }
+    }
+
     private static let hideShortsKey = "hideShorts"
     private static let opensShortsAsVideosKey = "opensShortsAsVideos"
     private static let showsPlaybackBarKey = "showsPlaybackBar"
@@ -154,6 +181,16 @@ final class AppSettings {
             )
         }
         savesClipboardHistory = defaults.object(forKey: Self.savesClipboardHistoryKey) as? Bool ?? true
+        showsDictationMic = defaults.object(forKey: Self.showsDictationMicKey) as? Bool ?? true
+        let savedDictation = defaults.data(forKey: Self.openAIDictationKey)
+            .flatMap { try? JSONDecoder().decode(OpenAIDictationOptions.self, from: $0) } ?? OpenAIDictationOptions()
+        openAIDictation = savedDictation
+        let savedTextDictation = defaults.data(forKey: Self.textDictationKey)
+            .flatMap { try? JSONDecoder().decode(OpenAIDictationOptions.self, from: $0) } ?? savedDictation
+        textDictation = savedTextDictation
+        if let data = try? JSONEncoder().encode(savedTextDictation) {
+            defaults.set(data, forKey: Self.textDictationKey)
+        }
         autoArchiveTabs = defaults.bool(forKey: Self.autoArchiveTabsKey)
         autoArchiveDays = max(1, defaults.object(forKey: Self.autoArchiveDaysKey) as? Int ?? 30)
         let hidesShorts = defaults.bool(forKey: Self.hideShortsKey)

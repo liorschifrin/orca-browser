@@ -422,6 +422,10 @@ struct SearchOverlay: View {
             queryField
                 .frame(minWidth: 64)
 
+            if Dictation.shared.isEnabled {
+                DictationMicButton(dictation: .shared, style: .inline)
+            }
+
             if !isInIncognitoWindow, showsIncognitoToggle || isIncognito {
                 incognitoToggle
             }
