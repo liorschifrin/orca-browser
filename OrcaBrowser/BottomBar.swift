@@ -111,12 +111,19 @@ struct BottomBar: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Edit Address")
 
-            Text(tab.displayName)
-                .allowsHitTesting(false)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-                // Keeps the name clear of the buttons on either side.
-                .padding(.horizontal, 72)
+            // On plain-http pages, "Not Secure" goes first; where it would
+            // squeeze the name, only its icon stays.
+            ViewThatFits(in: .horizontal) {
+                siteName(warning: tab.isNotSecure ? "Not Secure" : nil)
+                    .fixedSize()
+                // Long names are cut short here.
+                siteName(warning: tab.isNotSecure ? "" : nil)
+            }
+            .allowsHitTesting(false)
+            .font(.caption.weight(.medium))
+            .accessibilityElement(children: .combine)
+            // Keeps the name clear of the buttons on either side.
+            .padding(.horizontal, 72)
 
             HStack(spacing: 0) {
                 if let url = tab.url {
@@ -136,6 +143,20 @@ struct BottomBar: View {
         .padding(.horizontal, 6)
         .frame(height: 24)
         .background(.thinMaterial, in: .capsule)
+    }
+
+    /// The site name, after a warning icon and `warning` when there is one.
+    private func siteName(warning: String?) -> some View {
+        HStack(spacing: 4) {
+            if let warning {
+                Text("\(Image(systemName: "exclamationmark.triangle.fill")) \(warning)")
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .accessibilityLabel("Not Secure")
+            }
+            Text(tab.displayName)
+        }
+        .lineLimit(1)
     }
 
     private var siteSettingsButton: some View {

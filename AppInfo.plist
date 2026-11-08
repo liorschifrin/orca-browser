@@ -50,13 +50,14 @@
 			</array>
 		</dict>
 	</array>
-	<!-- The connectivity check (NetworkStatus.swift) and the Wi-Fi sign-in
-	     page it opens use Apple's plain-http captive-portal address, which
-	     sign-in networks intercept. Local networking covers sign-in pages on
-	     the router's own address. -->
+	<!-- Web pages may load over plain http, as in any browser; the address
+	     bar marks them Not Secure. The app's own requests stay https-only,
+	     except the connectivity check (NetworkStatus.swift), which uses
+	     Apple's plain-http captive-portal address that sign-in networks
+	     intercept. -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>NSAllowsLocalNetworking</key>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
 		<true/>
 		<key>NSExceptionDomains</key>
 		<dict>

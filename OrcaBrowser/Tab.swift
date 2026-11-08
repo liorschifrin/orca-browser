@@ -372,6 +372,9 @@ final class Tab: Identifiable {
         return "New Tab"
     }
 
+    /// The page came over plain http, so it isn't encrypted.
+    var isNotSecure: Bool { url?.scheme?.lowercased() == "http" }
+
     /// True while the tab is showing a YouTube page.
     var isYouTube: Bool { url.map(Self.isYouTube) ?? false }
 
