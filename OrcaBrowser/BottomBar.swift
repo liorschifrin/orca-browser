@@ -18,6 +18,8 @@ struct BottomBar: View {
     let onShowTabs: () -> Void
     /// Called when the build stamp is pressed and held.
     let onShowBuildNotes: () -> Void
+    /// Called when the badge for a Wi-Fi network that wants a sign-in is tapped.
+    let onNetworkSignIn: () -> Void
     /// Called with the selected destination address for a finished voice search.
     let onVoiceSearch: (URL) -> Void
 
@@ -32,6 +34,8 @@ struct BottomBar: View {
             VStack(spacing: 2) {
                 HStack(spacing: 12) {
                     TabSwitcherButton(count: tabCount, action: onShowTabs)
+
+                    NetworkBadge(onSignIn: onNetworkSignIn)
 
                     #if DEBUG
                     if AppSettings.shared.showDebugStats {
@@ -157,6 +161,52 @@ struct BottomBar: View {
             .disabled(tab.isBlank)
             .accessibilityLabel(tab.isLoading ? "Stop" : "Reload")
         }
+    }
+}
+
+/// Says so while the internet can't be reached; hidden otherwise. On a
+/// Wi-Fi network that wants a sign-in, tapping it opens the sign-in page;
+/// with no internet, it checks again.
+private struct NetworkBadge: View {
+    let onSignIn: () -> Void
+    private let network = NetworkStatus.shared
+
+    var body: some View {
+        Group {
+            switch network.state {
+            case .online:
+                EmptyView()
+            case .offline:
+                label("Offline", systemName: "wifi.slash")
+                    .accessibilityElement(children: .combine)
+            case .noInternet:
+                Button(action: network.recheck) {
+                    label("No Internet", systemName: "wifi.exclamationmark")
+                }
+                .accessibilityHint("Checks the connection again")
+            case .needsSignIn:
+                Button(action: onSignIn) {
+                    label("Sign In", systemName: "person.badge.key")
+                }
+                .accessibilityLabel("Sign in to Wi-Fi")
+            }
+        }
+        .buttonStyle(.plain)
+        .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .leading)))
+        .animation(.snappy(duration: 0.2), value: network.state)
+    }
+
+    private func label(_ text: String, systemName: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: systemName)
+            Text(text)
+        }
+        .font(.caption2.weight(.semibold))
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, 8)
+        .frame(height: 24)
+        .background(.thinMaterial, in: .capsule)
     }
 }
 

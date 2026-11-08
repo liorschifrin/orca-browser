@@ -150,6 +150,8 @@ final class Tab: Identifiable {
         /// The load failed before replacing the page, which is still there
         /// behind the error. Back and Reload return to it.
         var coversPage = false
+        /// Set for failures that came from the connection rather than the site.
+        var connectionProblem: URLError.Code?
     }
 
     /// Back/forward list and scroll position, kept while the web view is gone.
@@ -925,10 +927,14 @@ final class Tab: Identifiable {
         restoreFinishTask?.cancel()
         restoreFinishTask = nil
         endRestoring()
+        let code = nsError.domain == NSURLErrorDomain ? URLError.Code(rawValue: nsError.code) : nil
+        let connectionProblem = code.flatMap { $0.isConnectionProblem ? $0 : nil }
         loadError = LoadError(
             message: nsError.localizedDescription,
             failedURL: nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
-            coversPage: beforeCommit && hasCommittedPage
+            coversPage: beforeCommit && hasCommittedPage,
+            connectionProblem: connectionProblem
         )
+        if connectionProblem != nil { NetworkStatus.shared.pageFailedToConnect() }
     }
 }

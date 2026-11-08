@@ -1,0 +1,183 @@
+import Foundation
+import Network
+
+/// Whether the phone can reach the internet, for the offline badge and the
+/// error page.
+///
+/// Watching the network says at once when Wi-Fi and cellular are both gone.
+/// Being connected isn't the same as reaching the internet (a hotel Wi-Fi
+/// waiting for its sign-in page, a router with no internet), so when a page
+/// fails on a connection that looks fine, a tiny request to Apple's
+/// captive-portal check tells the cases apart, and keeps checking until the
+/// internet is back. Nothing is requested while pages load normally.
+@Observable
+final class NetworkStatus {
+    static let shared = NetworkStatus()
+
+    enum State: Equatable {
+        case online
+        /// No Wi-Fi or cellular at all, or Airplane Mode.
+        case offline
+        /// Connected to a network that doesn't reach the internet.
+        case noInternet
+        /// A Wi-Fi network that shows a sign-in page first.
+        case needsSignIn
+    }
+
+    enum Connection {
+        case wifi, cellular, wired, other, unavailable
+
+        var name: String? {
+            switch self {
+            case .wifi: "Wi‑Fi"
+            case .cellular: "cellular"
+            case .wired: "Ethernet"
+            case .other, .unavailable: nil
+            }
+        }
+    }
+
+    private(set) var state = State.online
+    private(set) var connection = Connection.other
+
+    /// Called when the internet comes back after being unreachable.
+    @ObservationIgnored var onReconnect: (() -> Void)?
+
+    /// Apple's captive-portal page: it answers "Success" when the internet is
+    /// reachable, and sign-in networks replace it with their own page.
+    /// Opening it in a tab brings up that sign-in page.
+    static let signInURL = URL(string: "http://captive.apple.com/hotspot-detect.html")!
+
+    @ObservationIgnored private let monitor = NWPathMonitor()
+    @ObservationIgnored private var checkTask: Task<Void, Never>?
+    @ObservationIgnored private let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        configuration.timeoutIntervalForRequest = 6
+        configuration.waitsForConnectivity = false
+        return URLSession(configuration: configuration)
+    }()
+
+    private static let recheckInterval: Duration = .seconds(8)
+
+    private init() {
+        // Runs on the monitor's queue, not the main actor.
+        monitor.pathUpdateHandler = { @Sendable path in
+            let isSatisfied = path.status == .satisfied
+            let connection: Connection =
+                if !isSatisfied { .unavailable }
+                else if path.usesInterfaceType(.wifi) { .wifi }
+                else if path.usesInterfaceType(.cellular) { .cellular }
+                else if path.usesInterfaceType(.wiredEthernet) { .wired }
+                else { .other }
+            Task { @MainActor in
+                NetworkStatus.shared.pathChanged(isSatisfied: isSatisfied, connection: connection)
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "NetworkStatus"))
+    }
+
+    /// A page failed for a connection reason. If the network looks fine, find
+    /// out whether the internet is actually reachable.
+    func pageFailedToConnect() {
+        guard state == .online, connection != .unavailable, checkTask == nil else { return }
+        startChecking()
+    }
+
+    /// Checks again now, instead of at the next scheduled check.
+    func recheck() {
+        guard state == .noInternet || state == .needsSignIn else { return }
+        startChecking()
+    }
+
+    private func pathChanged(isSatisfied: Bool, connection: Connection) {
+        self.connection = connection
+        if !isSatisfied {
+            checkTask?.cancel()
+            checkTask = nil
+            state = .offline
+        } else if state == .online {
+            return
+        } else if state == .offline {
+            // Usually the internet came back with the network. If not, the
+            // next failed page finds out.
+            set(.online)
+        } else {
+            // Moved to another network while the old one wasn't working.
+            startChecking()
+        }
+    }
+
+    /// Checks until the internet answers, or the network goes away.
+    private func startChecking() {
+        checkTask?.cancel()
+        checkTask = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                let result = await self.check()
+                guard !Task.isCancelled, self.state != .offline else { return }
+                self.set(result)
+                if result == .online {
+                    self.checkTask = nil
+                    return
+                }
+                try? await Task.sleep(for: Self.recheckInterval)
+            }
+        }
+    }
+
+    private func check() async -> State {
+        do {
+            let (data, _) = try await session.data(from: Self.signInURL)
+            return String(decoding: data, as: UTF8.self).contains("Success") ? .online : .needsSignIn
+        } catch {
+            return .noInternet
+        }
+    }
+
+    private func set(_ newState: State) {
+        let wasUnreachable = state != .online
+        state = newState
+        if wasUnreachable, newState == .online { onReconnect?() }
+    }
+}
+
+extension URLError.Code {
+    /// Failures that come from the connection rather than the site, so the
+    /// page is worth loading again once the internet is back.
+    var isConnectionProblem: Bool {
+        switch self {
+        case .notConnectedToInternet, .networkConnectionLost, .timedOut,
+             .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
+             .internationalRoamingOff, .dataNotAllowed, .callIsActive,
+             .secureConnectionFailed:
+            true
+        default:
+            false
+        }
+    }
+}
+
+/// Opens a speed test, from the search field and the error page.
+enum SpeedTest {
+    /// Starts measuring as soon as it opens: latency, jitter, download, upload.
+    static let url = URL(string: "https://speed.cloudflare.com")!
+
+    private static let words: Set<String> = [
+        "speed", "speedtest", "test", "check", "checker", "internet", "wifi", "wi-fi",
+        "network", "connection", "my", "run", "net",
+    ]
+
+    /// "speed test", "wifi speed", "speedtest", "internet speed check", ...
+    /// Only short phrases made of these words, so a real search about speed
+    /// ("speed of light") is left alone.
+    static func matches(_ text: String) -> Bool {
+        let query = text.lowercased().replacingOccurrences(of: "‑", with: "-")
+        let parts = query.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !parts.isEmpty, parts.count <= 4, parts.allSatisfy(words.contains) else { return false }
+        let set = Set(parts)
+        if set.contains("speedtest") { return true }
+        if set.contains("speed") { return parts.count > 1 }
+        let isAboutWiFi = set.contains("wifi") || set.contains("wi-fi") || set.contains("internet")
+        return isAboutWiFi && (set.contains("test") || set.contains("check") || set.contains("checker"))
+    }
+}

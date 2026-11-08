@@ -86,6 +86,15 @@ final class BrowserStore {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.pictureInPictureRestoreTapped() }
         }
+        NetworkStatus.shared.onReconnect = { [weak self] in self?.retryConnectionFailures() }
+    }
+
+    /// The internet is back: pages that failed for lack of it load again.
+    /// Only tabs with a live page, so unloaded tabs stay unloaded.
+    private func retryConnectionFailures() {
+        for tab in allTabs where tab.isLoaded && tab.loadError?.connectionProblem != nil {
+            tab.retryFailedLoad()
+        }
     }
 
     func restoreSession() async {
