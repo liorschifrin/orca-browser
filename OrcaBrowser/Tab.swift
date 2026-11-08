@@ -124,6 +124,15 @@ final class Tab: Identifiable {
     /// This web view has shown a page, which stays behind a failed load.
     @ObservationIgnored private var hasCommittedPage = false
 
+    /// Set while the page showing is a copy kept on the phone (see
+    /// `OfflinePages`), because the real one couldn't be reached.
+    private(set) var offlineCopy: OfflinePages.Copy?
+    /// A saved copy being loaded, until it starts showing; `error` is what to
+    /// show if it doesn't.
+    @ObservationIgnored private var pendingOfflineCopy: (navigation: WKNavigation, copy: OfflinePages.Copy, url: URL, error: LoadError)?
+    @ObservationIgnored private var offlineTask: Task<Void, Never>?
+    @ObservationIgnored private var offlineSaveTask: Task<Void, Never>?
+
     /// True from the moment a web view is re-created for an unloaded tab until
     /// its page shows up. The browser covers the gap with the card's picture.
     private(set) var isRestoring = false
@@ -436,6 +445,8 @@ final class Tab: Identifiable {
                 guard let self, let view = webView, !view.isHidden,
                       !view.isLoading, needsSnapshot else { return }
                 await captureSnapshot()
+                // Scrolling brings in more of the page's pictures.
+                saveOfflineCopy()
             } catch { }
         }
     }
@@ -483,6 +494,8 @@ final class Tab: Identifiable {
         }
         isBlank = false
         loadError = nil
+        offlineTask?.cancel()
+        pendingOfflineCopy = nil
         InteractionBudget.shared.interacted()
         restoreLoadTask?.cancel()
         isReadingInteractionState = false
@@ -521,10 +534,14 @@ final class Tab: Identifiable {
     }
 
     func reload() {
+        // A saved copy is showing: try the real page again. (Reloading would
+        // only reload the copy.)
+        if offlineCopy != nil, let url {
+            load(url)
         // Go back to the page the address bar shows: the one behind the
         // error, still loaded, not the address that failed and would likely
         // fail again. Reloading it could fail the same way.
-        if loadError?.coversPage == true {
+        } else if loadError?.coversPage == true {
             loadError = nil
         // After a failed first load there's no page to reload, so retry the
         // URL that failed instead.
@@ -641,6 +658,10 @@ final class Tab: Identifiable {
         hasCommittedPage = false
         answerDialog(.cancel)
         restoreLoadTask?.cancel()
+        offlineTask?.cancel()
+        offlineSaveTask?.cancel()
+        pendingOfflineCopy = nil
+        offlineCopy = nil
         metadataTask?.cancel()
         sponsorTask?.cancel()
         sponsorTaskVideoID = nil
@@ -785,12 +806,55 @@ final class Tab: Identifiable {
         }
         snapshotIsStale = true
         scheduleSnapshot()
+        saveOfflineCopy()
         onChange?()
+    }
+
+    /// Keeps a copy of the page for when it can't be reached, once things are
+    /// quiet. Not of a saved copy that's showing: that would pass it off as new.
+    private func saveOfflineCopy() {
+        guard !isIncognito, offlineCopy == nil, loadError == nil, let view = webView else { return }
+        offlineSaveTask?.cancel()
+        offlineSaveTask = Task { [weak self, weak view] in
+            do {
+                try await Task.sleep(for: .seconds(1))
+                try await InteractionBudget.shared.waitForIdle(allowSwitcher: true)
+                guard let self, let view, webView === view, offlineCopy == nil else { return }
+                await OfflinePages.shared.save(from: view, isIncognito: isIncognito)
+            } catch { }
+        }
+    }
+
+    /// Loads the copy kept of `url` in place of the page that couldn't be
+    /// reached, or shows `error` if there's none after all.
+    private func showOfflineCopy(of url: URL, otherwise error: LoadError) {
+        offlineTask?.cancel()
+        offlineTask = Task { [weak self] in
+            let saved = await OfflinePages.shared.read(url)
+            guard let self, !Task.isCancelled, !isClosed, let view = webView else { return }
+            guard let (content, copy) = saved else {
+                loadError = error
+                return
+            }
+            let navigation = switch content {
+            case .archive(let data):
+                view.load(data, mimeType: "application/x-webarchive", characterEncodingName: "utf-8", baseURL: url)
+            case .text(let title, let text):
+                view.loadHTMLString(OfflinePages.textPage(title: title, text: text), baseURL: url)
+            }
+            if let navigation { pendingOfflineCopy = (navigation, copy, url, error) } else { loadError = error }
+        }
     }
 
     /// The first bytes of a new page arrived, i.e. the old page is about to
     /// be replaced. A good moment to drop any old error.
-    func pageDidCommit() {
+    func pageDidCommit(_ navigation: WKNavigation?) {
+        if let pending = pendingOfflineCopy, pending.navigation === navigation {
+            offlineCopy = pending.copy
+        } else {
+            offlineCopy = nil
+        }
+        pendingOfflineCopy = nil
         hasCommittedPage = true
         playback = PlaybackControl.State()
         sponsorTask?.cancel()
@@ -913,7 +977,7 @@ final class Tab: Identifiable {
 
     /// `beforeCommit` is true when the failure came before the new page
     /// started arriving, so the old one wasn't replaced.
-    func pageDidFail(_ error: Error, beforeCommit: Bool) {
+    func pageDidFail(_ error: Error, navigation: WKNavigation?, beforeCommit: Bool) {
         let nsError = error as NSError
 
         // Not real failures: the user (or a link tap) cancelled a load, or the
@@ -925,10 +989,24 @@ final class Tab: Identifiable {
         restoreFinishTask?.cancel()
         restoreFinishTask = nil
         endRestoring()
-        loadError = LoadError(
+        if let pending = pendingOfflineCopy, pending.navigation === navigation {
+            // The saved copy itself wouldn't load, so it's no use.
+            pendingOfflineCopy = nil
+            OfflinePages.shared.remove(pending.url)
+            loadError = pending.error
+            return
+        }
+        let failedURL = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL
+        let error = LoadError(
             message: nsError.localizedDescription,
-            failedURL: nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+            failedURL: failedURL,
             coversPage: beforeCommit && hasCommittedPage
         )
+        if !isIncognito, OfflinePages.isUnreachable(nsError), let failedURL,
+           OfflinePages.shared.hasCopy(of: failedURL) {
+            showOfflineCopy(of: failedURL, otherwise: error)
+        } else {
+            loadError = error
+        }
     }
 }

@@ -1,0 +1,271 @@
+import CryptoKit
+import WebKit
+
+/// Copies of pages kept on the phone, so a page you had open still shows when
+/// there's no connection.
+///
+/// Each page is kept twice, each kind with its own space limit, the oldest
+/// dropped first:
+///
+///     OfflinePages/<key>.webarchive  the whole page as it was showing
+///                                    (HTML, images, styles, scripts)
+///     OfflinePages/<key>.json        just its title and text: a small backup
+///                                    that outlives the full copy
+///
+/// `<key>` is a hash of the address without its #fragment. The folder is in
+/// Caches: it isn't backed up, and iOS may empty it when the phone is nearly
+/// full. Incognito pages are never saved.
+@MainActor
+final class OfflinePages {
+    static let shared = OfflinePages(directory: URL.cachesDirectory.appending(path: "OfflinePages", directoryHint: .isDirectory))
+
+    /// Full copies take up to this much in total.
+    nonisolated static let archiveBudget = 200 * 1_000_000
+    /// Text-only copies take up to this much in total.
+    nonisolated static let textBudget = 20 * 1_000_000
+    /// A page bigger than this isn't kept whole, only as text.
+    nonisolated static let largestArchive = 30 * 1_000_000
+    /// Longer text is cut off here.
+    nonisolated static let longestText = 300_000
+    /// A page is saved again at most this often (scrolling brings in more
+    /// pictures, so a later copy is often better).
+    static let resaveInterval: TimeInterval = 30
+
+    nonisolated let directory: URL
+    private let queue = DispatchQueue(label: "OfflinePages", qos: .utility)
+    private var lastSaved: [String: Date] = [:]
+
+    init(directory: URL) {
+        self.directory = directory
+    }
+
+    /// What's showing when a tab falls back to a saved copy.
+    struct Copy: Equatable {
+        let savedAt: Date
+        let isTextOnly: Bool
+    }
+
+    enum Content {
+        case archive(Data)
+        case text(title: String, text: String)
+    }
+
+    nonisolated private struct SavedText: Codable {
+        var url: URL
+        var title: String
+        var text: String
+    }
+
+    // MARK: - Saving
+
+    /// Keeps a copy of the page showing in `view`. Does nothing for pages
+    /// that aren't on the web, or that were saved a moment ago.
+    func save(from view: WKWebView, isIncognito: Bool) async {
+        guard !isIncognito, AppSettings.shared.savesOfflinePages,
+              let url = view.url, Self.isSaveable(url), !view.isLoading else { return }
+        let key = Self.key(for: url)
+        if let last = lastSaved[key], Date.now.timeIntervalSince(last) < Self.resaveInterval { return }
+        lastSaved[key] = .now
+
+        let archive = await withCheckedContinuation { continuation in
+            view.createWebArchiveData { continuation.resume(returning: try? $0.get()) }
+        }
+        let page = (try? await view.evaluateJavaScript(Self.textScript)) as? [String]
+        // The tab may have moved on to another page meanwhile.
+        guard view.url == url else { return }
+        var text: SavedText?
+        if let page, page.count == 2 {
+            let body = String(page[1].prefix(Self.longestText))
+            if !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                text = SavedText(url: url, title: page[0], text: body)
+            }
+        }
+
+        let (directory, archiveFile, textFile) = (directory, file(key, "webarchive"), file(key, "json"))
+        queue.async {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            if let archive, archive.count <= Self.largestArchive {
+                try? archive.write(to: archiveFile, options: .atomic)
+            }
+            if let text, let data = try? JSONEncoder().encode(text) {
+                try? data.write(to: textFile, options: .atomic)
+            }
+            Self.prune(directory)
+        }
+    }
+
+    /// Finds the page's text: the article if it marks one, else everything.
+    private static let textScript = """
+    (function () {
+      var root = document.querySelector('article') || document.querySelector('main, [role="main"]') || document.body;
+      if (!root) { return null; }
+      return [document.title || '', root.innerText || ''];
+    })()
+    """
+
+    nonisolated static func isSaveable(_ url: URL) -> Bool {
+        url.scheme == "https" || url.scheme == "http"
+    }
+
+    // MARK: - Reading
+
+    /// True if a copy of the page is kept (a quick check of the folder).
+    func hasCopy(of url: URL) -> Bool {
+        let key = Self.key(for: url)
+        return [file(key, "webarchive"), file(key, "json")].contains {
+            FileManager.default.fileExists(atPath: $0.path(percentEncoded: false))
+        }
+    }
+
+    /// The best copy kept of the page: the whole page if it's still there,
+    /// else its text.
+    func read(_ url: URL) async -> (Content, Copy)? {
+        let key = Self.key(for: url)
+        let (archiveFile, textFile) = (file(key, "webarchive"), file(key, "json"))
+        return await Task.detached(priority: .userInitiated) { () -> (Content, Copy)? in
+            if let data = try? Data(contentsOf: archiveFile) {
+                return (.archive(data), Copy(savedAt: Self.modified(archiveFile), isTextOnly: false))
+            }
+            if let data = try? Data(contentsOf: textFile),
+               let saved = try? JSONDecoder().decode(SavedText.self, from: data) {
+                return (.text(title: saved.title, text: saved.text), Copy(savedAt: Self.modified(textFile), isTextOnly: true))
+            }
+            return nil
+        }.value
+    }
+
+    /// Throws away a copy that turned out not to load.
+    func remove(_ url: URL) {
+        let key = Self.key(for: url)
+        lastSaved[key] = nil
+        let files = [file(key, "webarchive"), file(key, "json")]
+        queue.async { for file in files { try? FileManager.default.removeItem(at: file) } }
+    }
+
+    // MARK: - Clearing
+
+    /// Removes the copies of these pages. Used when they're deleted from history.
+    func remove(_ urls: [URL]) {
+        for url in urls { remove(url) }
+    }
+
+    /// Removes copies saved at or after `date`; nil removes all of them.
+    func remove(savedSince date: Date?) {
+        lastSaved = [:]
+        let directory = directory
+        queue.async {
+            for stored in Self.storedFiles(in: directory) where date.map({ stored.date >= $0 }) ?? true {
+                try? FileManager.default.removeItem(at: directory.appending(path: stored.name))
+            }
+        }
+    }
+
+    /// How much space the copies take, in bytes.
+    func spaceUsed() async -> Int {
+        let directory = directory
+        return await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: Self.storedFiles(in: directory).reduce(0) { $0 + $1.size })
+            }
+        }
+    }
+
+    // MARK: - Files
+
+    private func file(_ key: String, _ ext: String) -> URL {
+        directory.appending(path: "\(key).\(ext)")
+    }
+
+    /// The file name for a page: the same for every #fragment of it.
+    nonisolated static func key(for url: URL) -> String {
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        parts?.fragment = nil
+        let address = parts?.string ?? url.absoluteString
+        return SHA256.hash(data: Data(address.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    nonisolated struct StoredFile: Equatable {
+        let name: String
+        let size: Int
+        let date: Date
+    }
+
+    nonisolated private static func storedFiles(in directory: URL) -> [StoredFile] {
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
+        return urls.compactMap { url in
+            guard let values = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
+            return StoredFile(name: url.lastPathComponent, size: values.fileSize ?? 0, date: values.contentModificationDate ?? .distantPast)
+        }
+    }
+
+    nonisolated private static func modified(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .now
+    }
+
+    /// Keeps each kind of copy within its space limit.
+    nonisolated private static func prune(_ directory: URL) {
+        let files = storedFiles(in: directory)
+        let archives = files.filter { $0.name.hasSuffix(".webarchive") }
+        let texts = files.filter { $0.name.hasSuffix(".json") }
+        for name in filesToRemove(archives, budget: archiveBudget) + filesToRemove(texts, budget: textBudget) {
+            try? FileManager.default.removeItem(at: directory.appending(path: name))
+        }
+    }
+
+    /// The oldest files, beyond what fits in `budget` bytes once the newest
+    /// are kept.
+    nonisolated static func filesToRemove(_ files: [StoredFile], budget: Int) -> [String] {
+        var total = 0
+        var removing: [String] = []
+        for file in files.sorted(by: { $0.date > $1.date }) {
+            total += file.size
+            if total > budget { removing.append(file.name) }
+        }
+        return removing
+    }
+
+    // MARK: - Showing a text-only copy
+
+    /// A plain page for a text-only copy: the title and the text, one
+    /// paragraph per line.
+    nonisolated static func textPage(title: String, text: String) -> String {
+        func escaped(_ string: String) -> String {
+            string.replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+        }
+        let paragraphs = text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .map { "<p>\(escaped($0))</p>" }
+            .joined(separator: "\n")
+        return """
+        <!DOCTYPE html>
+        <html><head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>\(escaped(title))</title>
+        <style>
+        :root { color-scheme: light dark; }
+        body { font: -apple-system-body; line-height: 1.5; margin: 0 auto; max-width: 40em; padding: 16px 20px 48px; }
+        h1 { font-size: 1.5em; line-height: 1.25; }
+        </style>
+        </head><body>
+        <h1>\(escaped(title))</h1>
+        \(paragraphs)
+        </body></html>
+        """
+    }
+
+    /// Failures that mean the page can't be reached right now (no connection,
+    /// or the site's server isn't answering), so a saved copy is worth showing.
+    nonisolated static func isUnreachable(_ error: NSError) -> Bool {
+        guard error.domain == NSURLErrorDomain else { return false }
+        return [
+            NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut,
+            NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed,
+            NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff,
+        ].contains(error.code)
+    }
+}

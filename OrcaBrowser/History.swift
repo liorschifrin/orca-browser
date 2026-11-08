@@ -247,9 +247,15 @@ final class HistoryStore {
     func commitHidden() {
         commitTask?.cancel()
         guard !hiddenIDs.isEmpty else { return }
+        var urls: [URL] = []
         for id in hiddenIDs {
-            if let entry = context.model(for: id) as? HistoryEntry { context.delete(entry) }
+            if let entry = context.model(for: id) as? HistoryEntry {
+                if let url = entry.url { urls.append(url) }
+                context.delete(entry)
+            }
         }
+        // Saved copies of those pages go with them.
+        OfflinePages.shared.remove(urls)
         hiddenIDs = []
         try? context.save()
         removeUnusedIcons()
@@ -263,6 +269,7 @@ final class HistoryStore {
         } else {
             try? context.delete(model: HistoryEntry.self)
         }
+        OfflinePages.shared.remove(savedSince: date)
         removeUnusedIcons()
         save()
     }

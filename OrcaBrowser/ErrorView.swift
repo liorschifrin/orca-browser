@@ -28,3 +28,26 @@ struct ErrorView: View {
         .background(Color(.systemBackground))
     }
 }
+
+/// Says the page showing is a copy saved earlier, because the real one
+/// couldn't be reached, with a button to try the real one again.
+struct OfflineCopyBadge: View {
+    let copy: OfflinePages.Copy
+    let retry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: copy.isTextOnly ? "doc.plaintext" : "arrow.down.circle")
+                .foregroundStyle(.secondary)
+            Text("\(copy.isTextOnly ? "Saved text" : "Saved copy") · \(copy.savedAt.formatted(.relative(presentation: .named)))")
+                .font(.footnote.weight(.medium))
+                .lineLimit(1)
+            Button("Reload", action: retry)
+                .font(.footnote.weight(.semibold))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+    }
+}

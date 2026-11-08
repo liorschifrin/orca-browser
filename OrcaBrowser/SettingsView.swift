@@ -111,6 +111,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("Keeps text and images you copy, and what is on the clipboard each time you open Orca, with no expiry. Tap the clipboard button above the keyboard to use them. Nothing new is saved while an Incognito tab or search is showing, and items from password managers are skipped.")
                 }
+                OfflinePagesSection(settings: settings)
                 Section {
                     Button("Clear History…", role: .destructive) { isConfirmingClearHistory = true }
                 } header: {
@@ -180,6 +181,35 @@ struct SettingsView: View {
         } catch {
             credentialError = error.localizedDescription
         }
+    }
+}
+
+/// The switch for saving pages, how much space they take, and a way to delete them.
+private struct OfflinePagesSection: View {
+    @Bindable var settings: AppSettings
+    @State private var spaceUsed: Int?
+    @State private var isConfirmingDelete = false
+
+    var body: some View {
+        Section {
+            Toggle("Save pages for offline", isOn: $settings.savesOfflinePages)
+            LabeledContent("Space used") {
+                Text(spaceUsed.map { $0.formatted(.byteCount(style: .file)) } ?? "…")
+            }
+            Button("Delete Saved Pages…", role: .destructive) { isConfirmingDelete = true }
+                .disabled(spaceUsed == 0)
+                .confirmationDialog("Delete saved pages", isPresented: $isConfirmingDelete, titleVisibility: .visible) {
+                    Button("Delete All", role: .destructive) {
+                        OfflinePages.shared.remove(savedSince: nil)
+                        Task { spaceUsed = await OfflinePages.shared.spaceUsed() }
+                    }
+                }
+        } header: {
+            Text("Offline pages")
+        } footer: {
+            Text("Keeps a copy of each page you open, shown when it can’t load because you have no connection. Full pages use up to \(OfflinePages.archiveBudget.formatted(.byteCount(style: .file))), plus a text-only copy of each in up to \(OfflinePages.textBudget.formatted(.byteCount(style: .file))) more; the oldest go first. Incognito pages are never saved, and clearing history deletes the copies of those pages.")
+        }
+        .task { spaceUsed = await OfflinePages.shared.spaceUsed() }
     }
 }
 

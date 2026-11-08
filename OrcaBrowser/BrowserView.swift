@@ -544,6 +544,10 @@ struct BrowserView: View {
                 } else if let error = tab.loadError {
                     ErrorView(error: error, retry: tab.retryFailedLoad)
                         .padding(.bottom, barHeight)
+                } else if let copy = tab.offlineCopy, !isSwitching {
+                    OfflineCopyBadge(copy: copy, retry: tab.reload)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, barHeight + playbackBarHeight + 12)
                 }
 
                 // Not in the incognito window: it would hand the page's

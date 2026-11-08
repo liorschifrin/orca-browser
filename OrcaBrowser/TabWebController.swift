@@ -223,7 +223,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     /// Called once the first bytes of a new page arrive, i.e. the old page is
     /// about to be replaced.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        tab?.pageDidCommit()
+        tab?.pageDidCommit(navigation)
         // The tap led here; what this page does next is up to the page.
         lastLinkTap = nil
         // The YouTube countdown and Instagram settings may have changed since this web view
@@ -245,12 +245,12 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
 
     /// Failure before anything arrived (offline, bad host, ...).
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        tab?.pageDidFail(error, beforeCommit: true)
+        tab?.pageDidFail(error, navigation: navigation, beforeCommit: true)
     }
 
     /// Failure after the page had started arriving.
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        tab?.pageDidFail(error, beforeCommit: false)
+        tab?.pageDidFail(error, navigation: navigation, beforeCommit: false)
     }
 
     /// The web content process quit, usually because iOS reclaimed its memory.

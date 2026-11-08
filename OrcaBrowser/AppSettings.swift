@@ -63,6 +63,14 @@ final class AppSettings {
         didSet { defaults.set(showsArchiveButton, forKey: Self.showsArchiveButtonKey) }
     }
 
+    private static let savesOfflinePagesKey = "savesOfflinePages"
+
+    /// Keeps a copy of each page you open, shown when it can't load
+    /// (see `OfflinePages`). On by default.
+    var savesOfflinePages: Bool {
+        didSet { defaults.set(savesOfflinePages, forKey: Self.savesOfflinePagesKey) }
+    }
+
     /// Remembers everything copied in the app and whatever is on the
     /// clipboard when it opens. On by default.
     var savesClipboardHistory: Bool {
@@ -239,6 +247,7 @@ final class AppSettings {
         searchSuggestions = defaults.object(forKey: Self.searchSuggestionsKey) as? Bool ?? true
         suggestionLook = SuggestionLook(rawValue: defaults.string(forKey: Self.suggestionLookKey) ?? "") ?? .panel
         savesClipboardHistory = defaults.object(forKey: Self.savesClipboardHistoryKey) as? Bool ?? true
+        savesOfflinePages = defaults.object(forKey: Self.savesOfflinePagesKey) as? Bool ?? true
         autoArchiveTabs = defaults.bool(forKey: Self.autoArchiveTabsKey)
         autoArchiveDays = max(1, defaults.object(forKey: Self.autoArchiveDaysKey) as? Int ?? 30)
         let hidesShorts = defaults.bool(forKey: Self.hideShortsKey)
