@@ -126,50 +126,42 @@ struct IncognitoTests {
         #expect(try context.fetch(descriptor).count == 1)
     }
 
-    @Test func privateTabsNeverEnterSessionOrClosedTabArchive() async throws {
+    @Test func privateTabsNeverEnterTheSavedSession() async throws {
         let regular = Tab()
         let secret = Tab(isIncognito: true)
         defer {
             regular.teardown()
             secret.teardown()
-            TabPersistence.clearClosed()
             TabPersistence.save(tabs: [], selectedID: regular.id)
-            _ = TabPersistence.unstashClosed()
         }
         regular.load(URL(string: "about:blank")!, input: "ordinary")
         secret.load(URL(string: "about:blank")!, input: "secret")
-        TabPersistence.clearClosed()
         TabPersistence.save(tabs: [regular, secret], selectedID: secret.id)
-        // Restoring synchronizes with the persistence queue, even for an empty archive.
-        #expect(TabPersistence.unstashClosed().isEmpty)
         let session = await TabPersistence.loadStartup()
         #expect(session.tabs.map(\.id) == [regular.id])
         #expect(session.selectedID == regular.id)
-
-        try TabPersistence.stashClosed([regular, secret], selectedID: secret.id)
-        #expect(TabPersistence.closedTabCount() == 1)
-        let restored = TabPersistence.unstashClosed()
-        defer { for tab in restored { tab.teardown() } }
-        #expect(restored.map(\.id) == [regular.id])
         let folder = URL.applicationSupportDirectory.appending(path: "Tabs")
         let filenames = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         #expect(!filenames.contains { $0.hasPrefix(secret.id.uuidString) })
     }
 
-    @Test func blankPrivateTabsCanBeClosedWithoutBeingArchived() async {
+    @Test func closingPrivateAndBlankTabsNeverArchivesThem() async {
         let store = BrowserStore()
         await store.restoreSession()
-        for tab in Array(store.tabs) { store.close(tab) }
+        let archivedBefore = store.archivedTabs.count
+        let undoBefore = store.recentlyClosed
+        let blank = Tab()
+        store.tabs.append(blank)
+        store.close(blank)
+        #expect(store.archivedTabs.count == archivedBefore)
+        #expect(store.recentlyClosed == undoBefore)
         store.newIncognitoTab()
         let privateTab = store.selectedTab!
         #expect(privateTab.isIncognito)
-        #expect(store.tabs.contains { $0.id == privateTab.id })
-        let archivedCount = store.closedTabCount
-        store.closeAll()
-        #expect(store.tabs.count == 1)
-        #expect(store.selectedTab?.isIncognito == false)
-        #expect(privateTab.privateDataStore == nil)
-        #expect(store.closedTabCount == archivedCount)
+        privateTab.mirror(HistoryProbeWebView())
+        store.close(privateTab)
+        #expect(store.archivedTabs.count == archivedBefore)
+        #expect(store.recentlyClosed == undoBefore)
         store.save()
         for tab in store.tabs { tab.teardown() }
     }

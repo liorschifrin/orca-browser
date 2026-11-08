@@ -47,4 +47,120 @@ struct TabArchiveTests {
         try Data("invalid json".utf8).write(to: directory.appending(path: "archive.json"))
         #expect(throws: DecodingError.self) { try storage.load() }
     }
+
+    @Test func entriesSavedBeforeClosingWasArchivedCountAsInactive() throws {
+        let old = Data("""
+        {"tab":{"id":"00000000-0000-0000-0000-000000000001","url":"https://example.com","recency":1},"archivedAt":0}
+        """.utf8)
+        #expect(try JSONDecoder().decode(ArchivedTab.self, from: old).reason == .inactive)
+        var closed = entry()
+        closed.reason = .closed
+        let decoded = try JSONDecoder().decode(ArchivedTab.self, from: JSONEncoder().encode(closed))
+        #expect(decoded.reason == .closed)
+    }
+
+    @Test func unreadableArchiveIsSetAsideAndTheArchiveStartsEmpty() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storage = TabArchive(directory: directory)
+        try storage.save([entry()])
+        try Data("invalid json".utf8).write(to: directory.appending(path: "archive.json"))
+        #expect(storage.loadSettingAsideUnreadable().isEmpty)
+        #expect(FileManager.default.fileExists(atPath: directory.appending(path: "archive.unreadable.json").path))
+        #expect(try storage.load().isEmpty)
+    }
+
+    @Test func closingATabArchivesItAndUndoBringsItBack() async throws {
+        let store = BrowserStore()
+        await store.restoreSession()
+        store.open("https://example.com/closed-tab-test")
+        let tab = try #require(store.selectedTab)
+        let id = tab.id
+        defer {
+            store.save()
+            for tab in store.tabs { tab.teardown() }
+            if let left = store.archivedTabs.first(where: { $0.id == id }) { try? store.deleteArchived(left) }
+        }
+
+        store.open("https://example.com/another")
+        store.close(tab)
+        let archived = try #require(store.archivedTabs.first { $0.id == id })
+        #expect(archived.reason == .closed)
+        #expect(store.recentlyClosed == [id])
+        #expect(!store.tabs.contains { $0.id == id })
+
+        store.undoClose()
+        #expect(store.tabs.contains { $0.id == id })
+        #expect(!store.archivedTabs.contains { $0.id == id })
+        #expect(store.recentlyClosed.isEmpty)
+    }
+
+    @Test func undoStepsBackThroughSeveralClosedTabs() async throws {
+        let store = BrowserStore()
+        await store.restoreSession()
+        store.open("https://example.com/first")
+        let first = try #require(store.selectedTab)
+        store.open("https://example.com/second")
+        let second = try #require(store.selectedTab)
+        store.open("https://example.com/third")
+        defer {
+            store.save()
+            for tab in store.tabs { tab.teardown() }
+            for id in [first.id, second.id] {
+                if let left = store.archivedTabs.first(where: { $0.id == id }) { try? store.deleteArchived(left) }
+            }
+        }
+
+        store.close(first)
+        store.close(second)
+        #expect(store.recentlyClosed == [first.id, second.id])
+        store.undoClose()
+        #expect(store.tabs.contains { $0.id == second.id } && !store.tabs.contains { $0.id == first.id })
+        store.undoClose()
+        #expect(store.tabs.contains { $0.id == first.id })
+    }
+
+    @Test func undoLastTabReplacesTheBlankAndPersistsSelection() async throws {
+        let store = BrowserStore()
+        await store.restoreSession()
+        for tab in store.tabs { tab.teardown() }
+        let blank = Tab()
+        store.tabs = [blank]
+        store.selectedTabID = blank.id
+        store.open("https://example.com/last-tab")
+        let tab = try #require(store.selectedTab)
+        defer {
+            store.save()
+            for tab in store.tabs { tab.teardown() }
+        }
+
+        #expect(store.close(tab))
+        #expect(store.tabs.count == 1)
+        #expect(store.selectedTab?.isBlank == true)
+        store.undoClose()
+        #expect(store.tabs.map(\.id) == [tab.id])
+        #expect(store.selectedTabID == tab.id)
+        #expect(store.recentlyClosed.isEmpty)
+        let saved = await TabPersistence.loadStartup()
+        #expect(saved.tabs.map(\.id) == [tab.id])
+        #expect(saved.selectedID == tab.id)
+        #expect(!saved.archived.contains { $0.id == tab.id })
+    }
+
+    @Test func deletingAnArchivedCloseAlsoRemovesUndo() async throws {
+        let store = BrowserStore()
+        await store.restoreSession()
+        store.open("https://example.com/delete-closed-tab")
+        let tab = try #require(store.selectedTab)
+        defer {
+            store.save()
+            for tab in store.tabs { tab.teardown() }
+        }
+        store.close(tab)
+        let entry = try #require(store.archivedTabs.first { $0.id == tab.id })
+        try store.deleteArchived(entry)
+        #expect(!store.recentlyClosed.contains(tab.id))
+        store.undoClose()
+        #expect(!store.tabs.contains { $0.id == tab.id })
+    }
 }

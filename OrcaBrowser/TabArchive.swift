@@ -1,8 +1,15 @@
 import Foundation
 
 nonisolated struct ArchivedTab: Codable, Identifiable, Sendable {
+    /// Why the tab is here: you closed it, or it sat idle long enough to be
+    /// archived automatically.
+    nonisolated enum Reason: String, Codable, Sendable {
+        case closed, inactive
+    }
+
     var tab: SavedTab
     var archivedAt: Date
+    var reason: Reason = .inactive
 
     var id: UUID { tab.id }
     var title: String { tab.title.flatMap { $0.isEmpty ? nil : $0 } ?? tab.url?.host() ?? "Untitled Tab" }
@@ -11,6 +18,17 @@ nonisolated struct ArchivedTab: Codable, Identifiable, Sendable {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return query.isEmpty || title.localizedStandardContains(query)
             || (tab.url?.absoluteString.localizedStandardContains(query) ?? false)
+    }
+}
+
+extension ArchivedTab {
+    /// Entries saved before closed tabs were archived have no reason; they
+    /// were all archived for inactivity.
+    nonisolated init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        tab = try container.decode(SavedTab.self, forKey: .tab)
+        archivedAt = try container.decode(Date.self, forKey: .archivedAt)
+        reason = try container.decodeIfPresent(Reason.self, forKey: .reason) ?? .inactive
     }
 }
 
@@ -28,5 +46,19 @@ nonisolated struct TabArchive: Sendable {
     func save(_ entries: [ArchivedTab]) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try JSONEncoder().encode(entries).write(to: listFile, options: .atomic)
+    }
+
+    /// Like `load`, but a list that can't be read is renamed out of the way
+    /// instead of being overwritten by the next save, and the archive starts
+    /// empty.
+    func loadSettingAsideUnreadable() -> [ArchivedTab] {
+        do {
+            return try load()
+        } catch {
+            let aside = directory.appending(path: "archive.unreadable.json")
+            try? FileManager.default.removeItem(at: aside)
+            try? FileManager.default.moveItem(at: listFile, to: aside)
+            return []
+        }
     }
 }

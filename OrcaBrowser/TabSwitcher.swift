@@ -507,3 +507,21 @@ struct SwitcherBar: View {
         .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .top)
     }
 }
+
+/// Appears above the switcher's bar after closing tabs; each tap brings back
+/// the one closed last.
+struct UndoCloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Undo", systemImage: "arrow.uturn.backward")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 16)
+                .frame(height: 40)
+                .background(.thinMaterial, in: .capsule)
+        }
+        .buttonStyle(PressableButtonStyle())
+        .accessibilityLabel("Undo close tab")
+    }
+}

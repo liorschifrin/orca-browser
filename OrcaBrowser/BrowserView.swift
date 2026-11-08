@@ -571,6 +571,17 @@ struct BrowserView: View {
                     // where the browser bar's is. No padding of its own.
                     .opacity(barMix)
                     .allowsHitTesting(barMix > 0.5)
+
+                    Group {
+                        if store.space == .normal, !store.recentlyClosed.isEmpty {
+                            UndoCloseButton(action: store.undoClose)
+                                .padding(.bottom, barHeight + 8)
+                                .transition(.scale(scale: 0.8).combined(with: .opacity))
+                        }
+                    }
+                    .animation(.spring(duration: 0.3), value: store.recentlyClosed.isEmpty)
+                    .opacity(barMix)
+                    .allowsHitTesting(barMix > 0.5)
                 }
             }
             // Anchor both bars to the bottom of the available screen.
