@@ -49,7 +49,6 @@ final class Dictation {
     /// A field that takes text has the keyboard (not a password field).
     private(set) var canDictate = true
     private(set) var keepsListening = false
-    @ObservationIgnored weak var window: UIWindow?
     @ObservationIgnored private var pressStarted: Date?
     @ObservationIgnored private var stopsOnRelease = false
     @ObservationIgnored private weak var target: UIResponder?
@@ -294,26 +293,29 @@ final class Dictation {
         return traits?.isSecureTextEntry != true
     }
 
-    /// Whatever has the keyboard right now: asked of the responder chain, where
-    /// the first responder is the only one that answers, and failing that
-    /// looked for, since some views (web pages) don't answer.
+    /// Whatever has the keyboard right now. It is looked for in the views first:
+    /// asking the responder chain instead gets the wrong answer for a web page,
+    /// whose content view refuses the unfamiliar action and so hands it up to the
+    /// web view around it.
     static func currentFirstResponder() -> UIResponder? {
-        found = nil
-        UIApplication.shared.sendAction(#selector(UIResponder.orcaReportAsFirstResponder), to: nil, from: nil, for: nil)
-        if let found { return found }
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
         for window in windows.sorted(by: { $0.isKeyWindow && !$1.isKeyWindow }) {
             if let responder = firstResponder(in: window) { return responder }
         }
-        return nil
+        // Not in any view (a responder that isn't one): ask the chain.
+        found = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.orcaReportAsFirstResponder), to: nil, from: nil, for: nil)
+        return found
     }
 
+    /// The innermost view that has the keyboard. A web view says it is the first
+    /// responder whenever its content view is, so a view is only taken when none
+    /// of its subviews is.
     private static func firstResponder(in view: UIView) -> UIResponder? {
-        if view.isFirstResponder { return view }
         for subview in view.subviews {
             if let responder = firstResponder(in: subview) { return responder }
         }
-        return nil
+        return view.isFirstResponder ? view : nil
     }
 
     fileprivate static weak var found: UIResponder?
@@ -344,7 +346,7 @@ struct DictationMicButton: View {
             switch style {
             case .floating:
                 icon(active: active, transcribing: state == .transcribing)
-                    .frame(width: 52, height: 52)
+                    .frame(width: 40, height: 40)
                     .background(background(active: active), in: .circle)
                     .shadow(color: .black.opacity(0.2), radius: 8, y: 2)
             case .inline:
@@ -394,11 +396,11 @@ struct DictationMicButton: View {
             ProgressView()
         } else if willCancel {
             Image(systemName: "xmark")
-                .font(.system(size: style == .floating ? 22 : 18, weight: .semibold))
+                .font(.system(size: style == .floating ? 17 : 18, weight: .semibold))
                 .foregroundStyle(style == .floating ? Color.white : Color.secondary)
         } else {
             Image(systemName: active ? "mic.fill" : "mic")
-                .font(.system(size: style == .floating ? 22 : 18, weight: .medium))
+                .font(.system(size: style == .floating ? 17 : 18, weight: .medium))
                 .foregroundStyle(active ? (style == .floating ? Color.white : Color.red) : (style == .floating ? Color.primary : Color.secondary))
         }
     }
@@ -407,33 +409,41 @@ struct DictationMicButton: View {
 /// Everything dictation draws: the floating mic above the keyboard, a note at
 /// the top of the screen with the words as they come in (and a way to cancel),
 /// and what was saved when the app was interrupted.
-private struct DictationOverlay: View {
+struct DictationOverlay: View {
     let dictation: Dictation
     /// Where the window must take touches: nowhere else, so the page below
     /// keeps working.
     let onHitRegionsChange: ([CGRect]) -> Void
 
     var body: some View {
-        ZStack {
-            note
-                .padding(.horizontal, 24)
-                .padding(.top, (dictation.window?.safeAreaInsets.top ?? 0) + 6)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            if dictation.showsFloatingButton {
-                // Measured from the bottom of the screen, which is where the
-                // keyboard's frame is reported. The clipboard button has the
-                // left side of the same row.
-                DictationMicButton(dictation: dictation)
-                    .dictationHitRegion()
-                    .padding(.trailing, 14)
-                    .padding(.bottom, dictation.keyboardHeight + 8)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                    .transition(.opacity)
+        // The top inset comes from the layout itself, read by a reader that
+        // respects the safe area (the content inside is what ignores it).
+        // Reading it from the window (`window.safeAreaInsets`) instead makes the
+        // view depend on its own layout, which SwiftUI reports as a cycle and
+        // answers by never updating the overlay again.
+        GeometryReader { proxy in
+            ZStack {
+                note
+                    .padding(.horizontal, 24)
+                    .padding(.top, proxy.safeAreaInsets.top + 6)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                if dictation.showsFloatingButton {
+                    // Measured from the bottom of the screen, which is where the
+                    // keyboard's frame is reported. The clipboard row shares this
+                    // line: its button takes the right end and its chip the middle,
+                    // leaving the left 52 points (12 + a 40 point button) for this.
+                    DictationMicButton(dictation: dictation)
+                        .dictationHitRegion()
+                        .padding(.leading, 12)
+                        .padding(.bottom, dictation.keyboardHeight + 8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                        .transition(.opacity)
+                }
             }
+            .ignoresSafeArea()
         }
         .animation(.easeOut(duration: 0.2), value: dictation.keyboardHeight)
         .animation(.easeOut(duration: 0.2), value: dictation.showsFloatingButton)
-        .ignoresSafeArea()
         .onPreferenceChange(DictationHitRegions.self, perform: onHitRegionsChange)
         .task(id: dictation.speech.errorMessage) {
             guard dictation.speech.errorMessage != nil else { return }
@@ -579,7 +589,6 @@ enum DictationWindow {
         // Visible, but never the key window: the keyboard stays with the field.
         overlay.isHidden = false
         window = overlay
-        dictation.window = overlay
     }
 
     private final class PassthroughWindow: UIWindow {

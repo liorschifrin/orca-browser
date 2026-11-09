@@ -203,7 +203,6 @@ struct BrowserView: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { voiceQuery.screenSize = $0 }
         .cancelsVoiceSearchWhenInterrupted(voiceQuery.speech)
         .keepsDictationWhenInterrupted(Dictation.shared)
-        .onAppear { DictationWindow.install() }
         // What is typed in the search field is private too once its Incognito
         // switch is on, even before the tab exists.
         .onChange(of: isSearching, initial: true) { Dictation.shared.hidesFloatingButton = isSearching }
