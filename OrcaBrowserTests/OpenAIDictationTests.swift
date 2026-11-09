@@ -302,4 +302,46 @@ struct OpenAIDictationTests {
         settings.showsDictationMic = false
         #expect(!AppSettings(defaults: defaults).showsDictationMic)
     }
+
+    // MARK: Per-type speech recognition, and cancelling
+
+    @Test func textFieldDictationChoosesItsSpeechRecognitionApartFromVoiceSearch() throws {
+        let suite = "provider-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // Someone who already chose OpenAI for voice search keeps it for both.
+        defaults.set("openAI", forKey: "voiceSearchProvider")
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.voiceSearchProvider == .openAI)
+        #expect(settings.textDictationProvider == .openAI)
+        // Then each is its own choice, and both are remembered.
+        settings.textDictationProvider = .apple
+        #expect(settings.voiceSearchProvider == .openAI)
+        let reloaded = AppSettings(defaults: defaults)
+        #expect(reloaded.voiceSearchProvider == .openAI)
+        #expect(reloaded.textDictationProvider == .apple)
+        reloaded.voiceSearchProvider = .apple
+        reloaded.textDictationProvider = .openAI
+        let again = AppSettings(defaults: defaults)
+        #expect(again.voiceSearchProvider == .apple)
+        #expect(again.textDictationProvider == .openAI)
+    }
+
+    @Test func lettingGoCancelsOnlyOverTheTarget() {
+        func cancels(_ x: CGFloat, _ y: CGFloat, right: Bool = true) -> Bool {
+            Dictation.cancels(translation: CGSize(width: x, height: y), towardsRight: right)
+        }
+        // Wandering anywhere else, however far, still finishes.
+        #expect(!cancels(0, 0))
+        #expect(!cancels(90, 0))
+        #expect(!cancels(40, -220))
+        #expect(!cancels(-200, 30))
+        #expect(!cancels(320, 0))
+        // On the target, to the right of a mic at the left edge...
+        #expect(cancels(Dictation.cancelTargetDistance, 0))
+        #expect(cancels(Dictation.cancelTargetDistance + 30, 30))
+        // ...and to the left of one near the right edge.
+        #expect(cancels(-Dictation.cancelTargetDistance, 0, right: false))
+        #expect(!cancels(Dictation.cancelTargetDistance, 0, right: false))
+    }
 }

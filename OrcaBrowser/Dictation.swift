@@ -22,8 +22,19 @@ final class Dictation {
     static let holdThreshold: TimeInterval = 0.4
     /// Stops a little before the recording limit so nothing is thrown away.
     private static let stopAfter = VoiceSearchPurpose.dictation.limit - .seconds(5)
-    /// Sliding this far from the mic before letting go cancels.
-    static let cancelDistance: CGFloat = 80
+    /// Letting go cancels only over a target this far from the mic, toward the
+    /// middle of the screen. Anywhere else, however far the finger has wandered,
+    /// letting go finishes as usual.
+    static let cancelTargetDistance: CGFloat = 170
+    static let cancelTargetRadius: CGFloat = 50
+
+    /// Whether a finger that has moved `translation` from the mic is on the
+    /// cancel target. The target is to the right of a mic at the left edge, and
+    /// to the left of one near the right edge.
+    static func cancels(translation: CGSize, towardsRight: Bool) -> Bool {
+        let target = towardsRight ? cancelTargetDistance : -cancelTargetDistance
+        return hypot(translation.width - target, translation.height) <= cancelTargetRadius
+    }
 
     enum Release { case stop, keepListening }
 
@@ -122,7 +133,7 @@ final class Dictation {
         savedText = nil
         pressStarted = .now
         speech.begin(
-            provider: settings.voiceSearchProvider, dictation: settings.textDictation,
+            provider: settings.textDictationProvider, dictation: settings.textDictation,
             isPrivate: isPrivate, purpose: .dictation
         )
         guard speech.isBusy else { return }
@@ -336,8 +347,24 @@ struct DictationMicButton: View {
 
     let dictation: Dictation
     var style = Style.floating
-    @State private var isPressed = false
-    @State private var willCancel = false
+    @State private var isPressed: Bool
+    @State private var translation = CGSize.zero
+    private let forcesCancelGuide: Bool
+
+    /// `cancelGuidePreview` draws the slide-to-cancel guide as if a finger had
+    /// moved that far from the button, for previews and screenshots.
+    init(dictation: Dictation, style: Style = .floating, cancelGuidePreview: CGSize? = nil) {
+        self.dictation = dictation
+        self.style = style
+        forcesCancelGuide = cancelGuidePreview != nil
+        _isPressed = State(initialValue: cancelGuidePreview != nil)
+        _translation = State(initialValue: cancelGuidePreview ?? .zero)
+    }
+
+    private var towardsRight: Bool { style == .floating }
+    private var willCancel: Bool {
+        isPressed && Dictation.cancels(translation: translation, towardsRight: towardsRight)
+    }
 
     var body: some View {
         let state = dictation.speech.state
@@ -357,6 +384,14 @@ struct DictationMicButton: View {
         .contentShape(Rectangle())
         .scaleEffect(active ? 1.08 : 1)
         .animation(.easeOut(duration: 0.15), value: active)
+        .background {
+            // While the finger is down: where to slide to cancel, behind the mic.
+            if isPressed && (dictation.speech.isBusy || forcesCancelGuide) {
+                cancelGuide
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
@@ -364,12 +399,13 @@ struct DictationMicButton: View {
                         isPressed = true
                         dictation.pressBegan()
                     }
-                    willCancel = Self.isFar(value.translation)
+                    translation = value.translation
                 }
                 .onEnded { value in
+                    let cancelled = Dictation.cancels(translation: value.translation, towardsRight: towardsRight)
                     isPressed = false
-                    willCancel = false
-                    dictation.pressEnded(cancelled: Self.isFar(value.translation))
+                    translation = .zero
+                    dictation.pressEnded(cancelled: cancelled)
                 }
         )
         .accessibilityElement()
@@ -381,23 +417,43 @@ struct DictationMicButton: View {
         .accessibilityAction(named: "Cancel dictation") { dictation.cancel() }
     }
 
-    private static func isFar(_ translation: CGSize) -> Bool {
-        hypot(translation.width, translation.height) > Dictation.cancelDistance
+    /// A track from the mic to a target: slide onto the target and let go to
+    /// cancel. Letting go anywhere else finishes. Drawn behind the mic.
+    private var cancelGuide: some View {
+        let direction: CGFloat = towardsRight ? 1 : -1
+        let reach = Dictation.cancelTargetDistance
+        let height: CGFloat = 44
+        let target: CGFloat = 56
+        let width = reach + height / 2 + target / 2 + 4
+        return ZStack {
+            Capsule()
+                .fill(.regularMaterial)
+                .frame(width: width, height: height)
+                .offset(x: direction * (width / 2 - height / 2))
+                .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
+            Text("Slide to cancel")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .offset(x: direction * ((20 + reach - target / 2) / 2))
+            Image(systemName: "xmark")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(willCancel ? Color.white : Color.red)
+                .frame(width: target, height: target)
+                .background(willCancel ? Color.red : Color.red.opacity(0.14), in: .circle)
+                .scaleEffect(willCancel ? 1.12 : 1)
+                .offset(x: direction * reach)
+                .animation(.easeOut(duration: 0.12), value: willCancel)
+        }
     }
 
     private func background(active: Bool) -> AnyShapeStyle {
-        if willCancel { return AnyShapeStyle(Color.gray) }
-        return active ? AnyShapeStyle(Color.red) : AnyShapeStyle(.regularMaterial)
+        active ? AnyShapeStyle(Color.red) : AnyShapeStyle(.regularMaterial)
     }
 
     @ViewBuilder
     private func icon(active: Bool, transcribing: Bool) -> some View {
         if transcribing {
             ProgressView()
-        } else if willCancel {
-            Image(systemName: "xmark")
-                .font(.system(size: style == .floating ? 17 : 18, weight: .semibold))
-                .foregroundStyle(style == .floating ? Color.white : Color.secondary)
         } else {
             Image(systemName: active ? "mic.fill" : "mic")
                 .font(.system(size: style == .floating ? 17 : 18, weight: .medium))
@@ -414,47 +470,52 @@ struct DictationOverlay: View {
     /// Where the window must take touches: nowhere else, so the page below
     /// keeps working.
     let onHitRegionsChange: ([CGRect]) -> Void
+    /// Draws the slide-to-cancel guide on the mic as if a finger had moved this
+    /// far from it, for screenshots.
+    var cancelGuidePreview: CGSize?
 
     var body: some View {
-        ZStack {
-            // Inside the safe area, so it sits below the status bar and the island.
-            // (The inset is never read from the window: that makes the view depend
-            // on its own layout, which SwiftUI reports as a cycle and answers by
-            // never updating the overlay again.)
-            note
-                .padding(.horizontal, 24)
-                .padding(.top, 6)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            if dictation.showsFloatingButton {
-                // Placed exactly as the clipboard button is, which sits on the
-                // same line: padding up from the bottom of the screen (where the
-                // keyboard's frame is measured from), aligned bottom left, and
-                // only then ignoring the safe area. Its button takes the right
-                // end and its chip the middle, leaving the left 52 points
-                // (12 + a 40 point button) for this. Any other order puts it
-                // higher by the safe-area inset, and it moves with the keyboard.
-                DictationMicButton(dictation: dictation)
-                    .dictationHitRegion()
-                    .padding(.leading, 12)
-                    .padding(.bottom, dictation.keyboardHeight + 8)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .ignoresSafeArea()
-                    .transition(.opacity)
+        // The note is the base layer, filling the safe area, so it sits below the
+        // status bar and the island. (The inset is never read from the window:
+        // that makes the view depend on its own layout, which SwiftUI reports as a
+        // cycle and answers by never updating the overlay again.) The mic is an
+        // overlay on it: an overlay doesn't change the size of what it covers, so
+        // ignoring the safe area there can't pull the note up under the island,
+        // which a stack holding both did.
+        note
+            .padding(.horizontal, 24)
+            .padding(.top, 6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .overlay {
+                if dictation.showsFloatingButton {
+                    // Placed exactly as the clipboard button is, which sits on the
+                    // same line: padding up from the bottom of the screen (where
+                    // the keyboard's frame is measured from), aligned bottom left,
+                    // and only then ignoring the safe area. Its button takes the
+                    // right end and its chip the middle, leaving the left 52 points
+                    // (12 + a 40 point button) for this.
+                    DictationMicButton(dictation: dictation, cancelGuidePreview: cancelGuidePreview)
+                        .dictationHitRegion()
+                        .padding(.leading, 12)
+                        .padding(.bottom, dictation.keyboardHeight + 8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                        .ignoresSafeArea()
+                        .transition(.opacity)
+                }
             }
-        }
-        .animation(.easeOut(duration: 0.2), value: dictation.keyboardHeight)
-        .animation(.easeOut(duration: 0.2), value: dictation.showsFloatingButton)
-        .onPreferenceChange(DictationHitRegions.self, perform: onHitRegionsChange)
-        .task(id: dictation.speech.errorMessage) {
-            guard dictation.speech.errorMessage != nil else { return }
-            try? await Task.sleep(for: .seconds(4))
-            if !Task.isCancelled { dictation.speech.errorMessage = nil }
-        }
-        .task(id: dictation.speech.notice) {
-            guard dictation.speech.notice != nil else { return }
-            try? await Task.sleep(for: .seconds(5))
-            if !Task.isCancelled { dictation.speech.notice = nil }
-        }
+            .animation(.easeOut(duration: 0.2), value: dictation.keyboardHeight)
+            .animation(.easeOut(duration: 0.2), value: dictation.showsFloatingButton)
+            .onPreferenceChange(DictationHitRegions.self, perform: onHitRegionsChange)
+            .task(id: dictation.speech.errorMessage) {
+                guard dictation.speech.errorMessage != nil else { return }
+                try? await Task.sleep(for: .seconds(4))
+                if !Task.isCancelled { dictation.speech.errorMessage = nil }
+            }
+            .task(id: dictation.speech.notice) {
+                guard dictation.speech.notice != nil else { return }
+                try? await Task.sleep(for: .seconds(5))
+                if !Task.isCancelled { dictation.speech.notice = nil }
+            }
     }
 
     @ViewBuilder

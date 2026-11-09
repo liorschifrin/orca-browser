@@ -56,6 +56,7 @@ final class AppSettings {
     private static let rejectConsentKey = "rejectConsent"
     private static let blockRedditPromptKey = "blockRedditPrompt"
     private static let voiceSearchProviderKey = "voiceSearchProvider"
+    private static let textDictationProviderKey = "textDictationProvider"
     private static let allowsPageDialogsKey = "allowsPageDialogs"
     private static let showDebugStatsKey = "showDebugStats"
     private static let autoArchiveTabsKey = "autoArchiveTabs"
@@ -97,6 +98,12 @@ final class AppSettings {
 
     var voiceSearchProvider: VoiceSearchProvider {
         didSet { defaults.set(voiceSearchProvider.rawValue, forKey: Self.voiceSearchProviderKey) }
+    }
+
+    /// The speech recognition for the mic that types into text fields, chosen
+    /// apart from voice search. Starts out as voice search's choice.
+    var textDictationProvider: VoiceSearchProvider {
+        didSet { defaults.set(textDictationProvider.rawValue, forKey: Self.textDictationProviderKey) }
     }
 
     /// Shows the FPS and memory indicator in the bottom bar. On by default.
@@ -208,9 +215,13 @@ final class AppSettings {
         rejectConsent = defaults.object(forKey: Self.rejectConsentKey) as? Bool ?? true
         blockRedditPrompt = defaults.object(forKey: Self.blockRedditPromptKey) as? Bool ?? true
         allowsPageDialogs = defaults.object(forKey: Self.allowsPageDialogsKey) as? Bool ?? true
-        voiceSearchProvider = VoiceSearchProvider(
+        let voiceProvider = VoiceSearchProvider(
             rawValue: defaults.string(forKey: Self.voiceSearchProviderKey) ?? ""
         ) ?? .apple
+        voiceSearchProvider = voiceProvider
+        textDictationProvider = VoiceSearchProvider(
+            rawValue: defaults.string(forKey: Self.textDictationProviderKey) ?? ""
+        ) ?? voiceProvider
         showDebugStats = defaults.object(forKey: Self.showDebugStatsKey) as? Bool ?? true
     }
 }
