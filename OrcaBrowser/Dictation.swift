@@ -416,31 +416,31 @@ struct DictationOverlay: View {
     let onHitRegionsChange: ([CGRect]) -> Void
 
     var body: some View {
-        // The top inset comes from the layout itself, read by a reader that
-        // respects the safe area (the content inside is what ignores it).
-        // Reading it from the window (`window.safeAreaInsets`) instead makes the
-        // view depend on its own layout, which SwiftUI reports as a cycle and
-        // answers by never updating the overlay again.
-        GeometryReader { proxy in
-            ZStack {
-                note
-                    .padding(.horizontal, 24)
-                    .padding(.top, proxy.safeAreaInsets.top + 6)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                if dictation.showsFloatingButton {
-                    // Measured from the bottom of the screen, which is where the
-                    // keyboard's frame is reported. The clipboard row shares this
-                    // line: its button takes the right end and its chip the middle,
-                    // leaving the left 52 points (12 + a 40 point button) for this.
-                    DictationMicButton(dictation: dictation)
-                        .dictationHitRegion()
-                        .padding(.leading, 12)
-                        .padding(.bottom, dictation.keyboardHeight + 8)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                        .transition(.opacity)
-                }
+        ZStack {
+            // Inside the safe area, so it sits below the status bar and the island.
+            // (The inset is never read from the window: that makes the view depend
+            // on its own layout, which SwiftUI reports as a cycle and answers by
+            // never updating the overlay again.)
+            note
+                .padding(.horizontal, 24)
+                .padding(.top, 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            if dictation.showsFloatingButton {
+                // Placed exactly as the clipboard button is, which sits on the
+                // same line: padding up from the bottom of the screen (where the
+                // keyboard's frame is measured from), aligned bottom left, and
+                // only then ignoring the safe area. Its button takes the right
+                // end and its chip the middle, leaving the left 52 points
+                // (12 + a 40 point button) for this. Any other order puts it
+                // higher by the safe-area inset, and it moves with the keyboard.
+                DictationMicButton(dictation: dictation)
+                    .dictationHitRegion()
+                    .padding(.leading, 12)
+                    .padding(.bottom, dictation.keyboardHeight + 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .ignoresSafeArea()
+                    .transition(.opacity)
             }
-            .ignoresSafeArea()
         }
         .animation(.easeOut(duration: 0.2), value: dictation.keyboardHeight)
         .animation(.easeOut(duration: 0.2), value: dictation.showsFloatingButton)
