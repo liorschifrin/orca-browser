@@ -43,10 +43,11 @@ final class Dictation {
     private(set) var savedText: String?
     /// The search field has a mic of its own, so the floating one steps aside.
     var hidesFloatingButton = false
-    /// Where the keyboard starts, in the overlay window; `nil` while it's down.
-    private(set) var keyboardTop: CGFloat?
+    /// How tall the keyboard is, measured from the bottom of the screen; 0 while
+    /// it's down.
+    private(set) var keyboardHeight: CGFloat = 0
     /// A field that takes text has the keyboard (not a password field).
-    private(set) var canDictate = false
+    private(set) var canDictate = true
     private(set) var keepsListening = false
     @ObservationIgnored weak var window: UIWindow?
     @ObservationIgnored private var pressStarted: Date?
@@ -73,23 +74,28 @@ final class Dictation {
     var isEnabled: Bool { settings.showsDictationMic }
     /// Stays up while it is listening, even if the keyboard flickers.
     var showsFloatingButton: Bool {
-        isEnabled && !hidesFloatingButton && keyboardTop != nil && (canDictate || speech.isBusy)
+        isEnabled && !hidesFloatingButton && keyboardHeight > 0 && (canDictate || speech.isBusy)
     }
 
     // MARK: Keyboard
 
     private func keyboardMoved(to frame: CGRect?) {
-        guard let frame, let window else { return }
-        let local = window.screen.coordinateSpace.convert(frame, to: window.coordinateSpace)
-        keyboardTop = frame.height > 1 && local.minY < window.bounds.height - 1 ? local.minY : nil
+        // A keyboard means there is a scene to draw the mic in.
+        DictationWindow.install()
+        guard let frame else { return }
+        let screenHeight = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }.first?.screen.bounds.height ?? frame.maxY
+        keyboardHeight = max(0, screenHeight - frame.minY)
         refreshTarget()
     }
 
-    /// Looks again at what has the keyboard, once UIKit has settled on it.
+    /// Looks again at what has the keyboard, once UIKit has settled on it. The
+    /// mic is offered unless it is known to be a field that must not be dictated
+    /// into (a password field): not being able to tell isn't a reason to hide it.
     private func refreshTarget() {
         Task {
             try? await Task.sleep(for: .milliseconds(50))
-            canDictate = keyboardTop != nil && Self.currentFirstResponder().map(Self.accepts) == true
+            canDictate = Self.currentFirstResponder().map(Self.accepts) ?? true
         }
     }
 
@@ -101,8 +107,13 @@ final class Dictation {
             if keepsListening { stopsOnRelease = true }
             return
         }
-        guard let responder = Self.currentFirstResponder(), Self.accepts(responder) else {
+        guard let responder = Self.currentFirstResponder() else {
+            speech.errorMessage = "Tap a text field first, then dictate."
+            return
+        }
+        guard Self.accepts(responder) else {
             canDictate = false
+            speech.errorMessage = "Dictation isn't available in password fields."
             return
         }
         target = responder
@@ -230,8 +241,15 @@ final class Dictation {
 
     @discardableResult
     private func insert(_ text: String, into responder: UIResponder?) -> Bool {
-        guard let responder, Self.accepts(responder), let input = responder as? UIKeyInput else { return false }
-        input.insertText((Self.needsLeadingSpace(in: responder) ? " " : "") + text)
+        guard let responder, Self.accepts(responder) else { return false }
+        let words = (Self.needsLeadingSpace(in: responder) ? " " : "") + text
+        if let input = responder as? UIKeyInput {
+            input.insertText(words)
+        } else {
+            // Web pages take typed text through the same method without being
+            // declared as taking it.
+            responder.perform(#selector(UIKeyInput.insertText(_:)), with: words)
+        }
         return true
     }
 
@@ -269,17 +287,33 @@ final class Dictation {
 
     /// Anything that takes typed text, except a password field.
     static func accepts(_ responder: UIResponder) -> Bool {
-        guard responder is UIKeyInput else { return false }
+        guard responder is UIKeyInput || responder.responds(to: #selector(UIKeyInput.insertText(_:))) else {
+            return false
+        }
         let traits = responder as? UITextInputTraits
         return traits?.isSecureTextEntry != true
     }
 
-    /// Whatever has the keyboard right now, found by asking the responder
-    /// chain: the first responder is the only one that answers.
+    /// Whatever has the keyboard right now: asked of the responder chain, where
+    /// the first responder is the only one that answers, and failing that
+    /// looked for, since some views (web pages) don't answer.
     static func currentFirstResponder() -> UIResponder? {
         found = nil
         UIApplication.shared.sendAction(#selector(UIResponder.orcaReportAsFirstResponder), to: nil, from: nil, for: nil)
-        return found
+        if let found { return found }
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        for window in windows.sorted(by: { $0.isKeyWindow && !$1.isKeyWindow }) {
+            if let responder = firstResponder(in: window) { return responder }
+        }
+        return nil
+    }
+
+    private static func firstResponder(in view: UIView) -> UIResponder? {
+        if view.isFirstResponder { return view }
+        for subview in view.subviews {
+            if let responder = firstResponder(in: subview) { return responder }
+        }
+        return nil
     }
 
     fileprivate static weak var found: UIResponder?
@@ -375,25 +409,32 @@ struct DictationMicButton: View {
 /// and what was saved when the app was interrupted.
 private struct DictationOverlay: View {
     let dictation: Dictation
+    /// Where the window must take touches: nowhere else, so the page below
+    /// keeps working.
+    let onHitRegionsChange: ([CGRect]) -> Void
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack {
             note
                 .padding(.horizontal, 24)
                 .padding(.top, (dictation.window?.safeAreaInsets.top ?? 0) + 6)
-                .frame(maxWidth: .infinity, alignment: .top)
-            if dictation.showsFloatingButton, let top = dictation.keyboardTop {
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            if dictation.showsFloatingButton {
+                // Measured from the bottom of the screen, which is where the
+                // keyboard's frame is reported. The clipboard button has the
+                // left side of the same row.
                 DictationMicButton(dictation: dictation)
+                    .dictationHitRegion()
                     .padding(.trailing, 14)
-                    .padding(.top, max(0, top - 52 - 12))
+                    .padding(.bottom, dictation.keyboardHeight + 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.2), value: dictation.keyboardTop)
+        .animation(.easeOut(duration: 0.2), value: dictation.keyboardHeight)
         .animation(.easeOut(duration: 0.2), value: dictation.showsFloatingButton)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        // The keyboard's position is in window coordinates, so lay out in them.
         .ignoresSafeArea()
+        .onPreferenceChange(DictationHitRegions.self, perform: onHitRegionsChange)
         .task(id: dictation.speech.errorMessage) {
             guard dictation.speech.errorMessage != nil else { return }
             try? await Task.sleep(for: .seconds(4))
@@ -429,6 +470,7 @@ private struct DictationOverlay: View {
                     .accessibilityLabel("Cancel dictation")
                 }
             }
+            .dictationHitRegion()
         } else if let notice = dictation.speech.notice {
             card { Text(notice) }
                 .allowsHitTesting(false)
@@ -448,6 +490,7 @@ private struct DictationOverlay: View {
                     .controlSize(.small)
                 }
             }
+            .dictationHitRegion()
         }
     }
 
@@ -494,6 +537,28 @@ extension View {
     }
 }
 
+private struct DictationHitRegions: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+private extension View {
+    /// Reports this view's area, a little enlarged, as one the window takes touches in.
+    func dictationHitRegion() -> some View {
+        background {
+            GeometryReader { geometry in
+                Color.clear.preference(
+                    key: DictationHitRegions.self,
+                    value: [geometry.frame(in: .global).insetBy(dx: -8, dy: -8)]
+                )
+            }
+        }
+    }
+}
+
 /// A window above everything (sheets included) that only the mic can touch.
 @MainActor
 enum DictationWindow {
@@ -506,7 +571,9 @@ enum DictationWindow {
         let overlay = PassthroughWindow(windowScene: scene)
         overlay.windowLevel = .normal + 1
         overlay.backgroundColor = .clear
-        let host = UIHostingController(rootView: DictationOverlay(dictation: dictation))
+        let host = UIHostingController(rootView: DictationOverlay(dictation: dictation, onHitRegionsChange: { [weak overlay] regions in
+            overlay?.hitRegions = regions
+        }))
         host.view.backgroundColor = .clear
         overlay.rootViewController = host
         // Visible, but never the key window: the keyboard stays with the field.
@@ -516,9 +583,13 @@ enum DictationWindow {
     }
 
     private final class PassthroughWindow: UIWindow {
+        var hitRegions: [CGRect] = []
+
         override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-            let view = super.hitTest(point, with: event)
-            return view === rootViewController?.view ? nil : view
+            // SwiftUI answers with its hosting view even over a button, so the
+            // controls' own areas decide, not which view was hit.
+            guard hitRegions.contains(where: { $0.contains(point) }) else { return nil }
+            return super.hitTest(point, with: event)
         }
     }
 }

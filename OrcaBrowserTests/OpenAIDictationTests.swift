@@ -218,6 +218,10 @@ struct OpenAIDictationTests {
         field.isSecureTextEntry = true
         #expect(!Dictation.accepts(field))
         #expect(!Dictation.accepts(UIView()))
+        let box = UITextView()
+        #expect(Dictation.accepts(box))
+        box.isSecureTextEntry = true
+        #expect(!Dictation.accepts(box))
     }
 
     @Test func savedDictationIsInsertedOnlyIntoAFieldThatTakesText() {

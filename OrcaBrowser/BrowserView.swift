@@ -390,6 +390,7 @@ struct BrowserView: View {
             if isSwitching { switcherReloadTrigger += 1 }
             ContentBlocker.shared.start()
             ClipboardOverlay.shared.install()
+            DictationWindow.install()
             ClipboardCache.shared.refresh()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
