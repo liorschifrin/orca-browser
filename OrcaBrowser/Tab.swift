@@ -754,9 +754,15 @@ final class Tab: Identifiable {
     }
 
     /// Tells the page whether it's on screen, so YouTube countdowns wait
-    /// while it isn't.
+    /// while it isn't, and Instagram videos only count while you see them.
     func setOnScreen(_ onScreen: Bool) {
         webView?.evaluateJavaScript(YouTubeSpeedBumps.onScreenScript(onScreen), in: nil, in: YouTubeSpeedBumps.world)
+        webView?.evaluateJavaScript(YouTubeSpeedBumps.onScreenScript(onScreen), in: nil, in: InstagramLimits.world)
+    }
+
+    /// Applies the Instagram settings and reel count to a page that is already open.
+    func setInstagram(_ settings: InstagramLimits.PageSettings?) {
+        webView?.evaluateJavaScript(InstagramLimits.setScript(settings), in: nil, in: InstagramLimits.world)
     }
 
     /// Applies the YouTube countdown settings to a page that is already open.

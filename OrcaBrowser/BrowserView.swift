@@ -274,6 +274,9 @@ struct BrowserView: View {
         .onChange(of: settings.speedBumpsInPage) {
             store.applySpeedBumpSettings(settings.speedBumpsInPage)
         }
+        .onChange(of: InstagramLimits.pageSettings(settings, budget: ReelBudget.shared)) { _, new in
+            store.applyInstagramSettings(new)
+        }
         .onChange(of: settings.blockRedditPrompt) {
             store.applyRedditPromptSetting(settings.blockRedditPrompt)
         }

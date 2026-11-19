@@ -379,6 +379,13 @@ final class BrowserStore {
         }
     }
 
+    /// Applies the Instagram settings and reel count the same way.
+    func applyInstagramSettings(_ settings: InstagramLimits.PageSettings?) {
+        for tab in liveTabs {
+            tab.setInstagram(settings)
+        }
+    }
+
     /// Applies the Reddit pop-up setting to every tab that has a live web view.
     func applyRedditPromptSetting(_ enabled: Bool) {
         for tab in liveTabs {

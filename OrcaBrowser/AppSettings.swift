@@ -24,6 +24,9 @@ final class AppSettings {
     private static let showsHeaderToolsKey = "showsHeaderTools"
     private static let slowsDownYouTubeKey = "slowsDownYouTube"
     private static let speedBumpsKey = "speedBumps.v1"
+    private static let limitsReelsKey = "limitsReels"
+    private static let reelLimitKey = "reelLimit"
+    private static let instagramFollowingOnlyKey = "instagramFollowingOnly"
     private static let blockAdsKey = "blockAds"
     private static let blockTrackersKey = "blockTrackers"
     private static let blockCookieBannersKey = "blockCookieBanners"
@@ -145,6 +148,23 @@ final class AppSettings {
         slowsDownYouTube ? speedBumps : nil
     }
 
+    /// Limits how many Instagram reels you can watch a day
+    /// (`InstagramLimits`). On by default.
+    var limitsReels: Bool {
+        didSet { defaults.set(limitsReels, forKey: Self.limitsReelsKey) }
+    }
+
+    /// How many reels a day. 20 by default.
+    var reelLimit: Int {
+        didSet { defaults.set(reelLimit, forKey: Self.reelLimitKey) }
+    }
+
+    /// Opens Instagram's home page on the feed of accounts you follow and
+    /// hides ads and suggested posts. On by default.
+    var instagramFollowingOnly: Bool {
+        didSet { defaults.set(instagramFollowingOnly, forKey: Self.instagramFollowingOnlyKey) }
+    }
+
     /// Blocks ads in every tab. On by default.
     var blockAds: Bool {
         didSet { defaults.set(blockAds, forKey: Self.blockAdsKey) }
@@ -212,6 +232,9 @@ final class AppSettings {
         speedBumps = defaults.data(forKey: Self.speedBumpsKey)
             .flatMap { try? JSONDecoder().decode(YouTubeSpeedBumps.Settings.self, from: $0) }
             ?? YouTubeSpeedBumps.Settings()
+        limitsReels = defaults.object(forKey: Self.limitsReelsKey) as? Bool ?? true
+        reelLimit = max(1, defaults.object(forKey: Self.reelLimitKey) as? Int ?? 20)
+        instagramFollowingOnly = defaults.object(forKey: Self.instagramFollowingOnlyKey) as? Bool ?? true
         blockAds = defaults.object(forKey: Self.blockAdsKey) as? Bool ?? true
         blockTrackers = defaults.object(forKey: Self.blockTrackersKey) as? Bool ?? true
         blockCookieBanners = defaults.object(forKey: Self.blockCookieBannersKey) as? Bool ?? true
