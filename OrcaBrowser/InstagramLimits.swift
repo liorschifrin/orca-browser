@@ -189,18 +189,24 @@ enum InstagramLimits {
       };
 
       // Following only: once per visit to the home page, open it on the
-      // following feed. The try is remembered across the reload until you
-      // leave home, so if Instagram drops the address it doesn't reload again.
+      // following feed. The page the redirect lands on clears the mark it
+      // left, whatever its address, so if Instagram drops the address it
+      // doesn't reload again, and a later visit still gets redirected.
       // Only with settings the app gave this page: the web view's own copy
       // may be from before the switch was turned off.
+      let triedHome = false;
       const openFollowing = () => {
         try {
           if (location.pathname !== "/") {
+            triedHome = false;
             sessionStorage.removeItem("orcaFollowingTried");
             return;
           }
-          if (!settings()?.followingOnly || !window.__orcaInstagramFromApp) return;
-          if (/[?&]variant=following/.test(location.search) || sessionStorage.getItem("orcaFollowingTried")) return;
+          if (triedHome || !settings()?.followingOnly || !window.__orcaInstagramFromApp) return;
+          triedHome = true;
+          const landed = sessionStorage.getItem("orcaFollowingTried");
+          sessionStorage.removeItem("orcaFollowingTried");
+          if (landed || /[?&]variant=following/.test(location.search)) return;
           sessionStorage.setItem("orcaFollowingTried", "1");
         } catch (error) {
           return;
@@ -272,18 +278,25 @@ enum InstagramLimits {
       // played counts, so a video stuck loading doesn't use anything up. A
       // jump of more than a tick is a seek and a step back is a loop or a
       // rewind: neither adds anything.
-      const positions = new WeakMap();
+      let positions = new WeakMap();
       const tickFeed = () => {
         const value = reels();
         const path = location.pathname;
         if (!value || reelID(path) || path.startsWith("/direct/") || path.startsWith("/stories/")) return;
-        if (!isOnScreen()) return;
+        // Off screen, the positions start over, so nothing played meanwhile
+        // counts once you're back.
+        if (!isOnScreen()) {
+          positions = new WeakMap();
+          return;
+        }
         for (const video of document.querySelectorAll("video")) {
-          if (video.paused || held.has(video)) continue;
           const box = video.getBoundingClientRect();
-          if (box.bottom <= 0 || box.top >= innerHeight || box.height === 0) continue;
           const id = postID(video);
-          if (!id || value.seen.has(id)) continue;
+          if (video.paused || held.has(video) || box.bottom <= 0 || box.top >= innerHeight || box.height === 0
+              || !id || value.seen.has(id)) {
+            positions.delete(video);
+            continue;
+          }
           const last = positions.get(video);
           positions.set(video, video.currentTime);
           const played = last === undefined ? 0 : video.currentTime - last;
