@@ -87,22 +87,28 @@ enum InstagramLimits {
       (document.head || document.documentElement).appendChild(style);
 
       const settings = () => window.__orcaInstagram;
-      const isOnScreen = () => window.__orcaOnScreen !== false && document.visibilityState === "visible";
+      // Off screen until the app says otherwise: it sets this as each page
+      // starts, so a tab in the background never counts by default.
+      const isOnScreen = () => window.__orcaOnScreen === true && document.visibilityState === "visible";
 
       // A reel's ID from an address: /reels/ID/ on the Reels tab, /reel/ID/
       // when one is opened on its own.
       const reelID = (path) => (path.match(/^\\/reels?\\/([^\\/?#]+)/) || [])[1] || null;
-      // A post's ID from a link inside it, for videos outside the Reels tab.
+      const postPattern = /^\\/(?:[^\\/]+\\/)?(?:p|reels?)\\/([^\\/?#]+)/;
+      // A post's ID from a link inside it, for videos outside the Reels tab,
+      // or from the address on a post's own page.
       const postID = (element) => {
         const post = element.closest("article") || element.parentElement;
         for (const link of post ? post.querySelectorAll("a[href]") : []) {
-          const match = new URL(link.href, location.href).pathname.match(/^\\/(?:[^\\/]+\\/)?(?:p|reels?)\\/([^\\/?#]+)/);
+          const match = new URL(link.href, location.href).pathname.match(postPattern);
           if (match) return match[1];
         }
-        return null;
+        return (location.pathname.match(postPattern) || [])[1] || null;
       };
 
-      // Counted here but not yet in the app's list, so a reel isn't sent twice.
+      // Counted here but not yet in the app's list, so a reel isn't sent
+      // twice. The app answers each one with its list, which replaces these:
+      // a reel it turned down (the limit was reached in another tab) is gone.
       const pending = new Set();
       const reels = () => {
         const value = settings()?.reels;
@@ -166,8 +172,9 @@ enum InstagramLimits {
       };
 
       // The reel showing when this run of reels started, if it was free: one
-      // opened from your messages, or a link to a single reel opened from
-      // outside Instagram. Swiping on from it counts.
+      // opened from your messages. Swiping on from it counts. A page that
+      // starts on a reel (a link, a reload) doesn't know where it came from,
+      // so its reel counts.
       let lastPath = null;
       let freeReel = null;
       const notePath = () => {
@@ -175,22 +182,23 @@ enum InstagramLimits {
         if (path === lastPath) return;
         const id = reelID(path);
         if (id && !reelID(lastPath || "")) {
-          const fromMessages = lastPath ? lastPath.startsWith("/direct/") : path.startsWith("/reel/");
-          freeReel = fromMessages ? id : null;
+          freeReel = lastPath && lastPath.startsWith("/direct/") ? id : null;
         }
         if (!id) freeReel = null;
         lastPath = path;
       };
 
       // Following only: once per visit to the home page, open it on the
-      // following feed. Remembered for a moment, so if Instagram drops the
-      // address it doesn't reload forever.
+      // following feed. The try is remembered across the reload until you
+      // leave home, so if Instagram drops the address it doesn't reload again.
       const openFollowing = () => {
-        if (location.pathname !== "/" || /[?&]variant=following/.test(location.search)) return;
         try {
-          const tried = Number(sessionStorage.getItem("orcaFollowingTried") || 0);
-          if (Date.now() - tried < 10000) return;
-          sessionStorage.setItem("orcaFollowingTried", String(Date.now()));
+          if (location.pathname !== "/") {
+            sessionStorage.removeItem("orcaFollowingTried");
+            return;
+          }
+          if (/[?&]variant=following/.test(location.search) || sessionStorage.getItem("orcaFollowingTried")) return;
+          sessionStorage.setItem("orcaFollowingTried", "1");
         } catch (error) {
           return;
         }
@@ -246,8 +254,9 @@ enum InstagramLimits {
           if (badge.textContent !== text) badge.textContent = text;
         }
 
-        // Switched off: let held videos go.
-        if (!value) {
+        // Switched off, or reels to spare again (6 AM, a reset, a higher
+        // limit): let held videos go.
+        if (held.size && left() > 0) {
           held.clear();
           for (const cover of document.querySelectorAll(".orca-ig-cover")) cover.remove();
         }
@@ -256,6 +265,9 @@ enum InstagramLimits {
       // Videos outside the Reels tab count after 20 seconds of playing on
       // screen. Messages and stories are left alone.
       const watched = new Map();
+      // Where each video was at the last tick: a second only counts if it
+      // moved, so a video stuck loading doesn't use anything up.
+      const positions = new WeakMap();
       const tickFeed = () => {
         const value = reels();
         const path = location.pathname;
@@ -267,6 +279,9 @@ enum InstagramLimits {
           if (box.bottom <= 0 || box.top >= innerHeight || box.height === 0) continue;
           const id = postID(video);
           if (!id || value.seen.has(id)) continue;
+          const last = positions.get(video);
+          positions.set(video, video.currentTime);
+          if (last === undefined || video.currentTime <= last) continue;
           const seconds = (watched.get(id) || 0) + 1;
           watched.set(id, seconds);
           if (seconds < 20) continue;
@@ -292,7 +307,7 @@ enum InstagramLimits {
       }).observe(document.documentElement, { childList: true, subtree: true });
       // A new list from the app replaces what this page counted on its own.
       window.__applyOrcaInstagram = () => {
-        for (const id of settings()?.reels?.seen || []) pending.delete(id);
+        pending.clear();
         sweep();
       };
       sweep();
@@ -348,13 +363,14 @@ final class ReelBudget {
         day == Self.day(for: now) ? seen : []
     }
 
-    func record(_ id: String, at now: Date = .now) {
+    /// Counts a reel, unless `limit` reels are already counted today.
+    func record(_ id: String, limit: Int = .max, at now: Date = .now) {
         let today = Self.day(for: now)
         if day != today {
             day = today
             seen = []
         }
-        guard !seen.contains(id) else { return }
+        guard !seen.contains(id), seen.count < limit else { return }
         seen.append(id)
         save()
     }

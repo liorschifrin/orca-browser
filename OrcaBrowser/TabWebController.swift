@@ -123,7 +123,13 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             tab?.isShowingChapters = true
         case InstagramLimits.messageName:
             guard let body = message.body as? [String: Any], let id = body["id"] as? String else { return }
-            ReelBudget.shared.record(id)
+            // Only the tab you're looking at spends reels, and never past the
+            // limit, even if another tab took the last one a moment ago.
+            if tab?.isOnScreen == true, AppSettings.shared.limitsReels {
+                ReelBudget.shared.record(id, limit: AppSettings.shared.reelLimit)
+            }
+            // Always answer, so the page drops a reel that wasn't counted.
+            tab?.setInstagram(InstagramLimits.pageSettings(AppSettings.shared, budget: ReelBudget.shared))
         case VideoFullscreen.messageName:
             guard let body = message.body as? [String: Any], let active = body["active"] as? Bool else { return }
             VideoFullscreen.changed(webView, active: active)
@@ -199,7 +205,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             YouTubeSpeedBumps.setScript(AppSettings.shared.speedBumpsInPage), in: nil, in: YouTubeSpeedBumps.world
         )
         webView.evaluateJavaScript(
-            InstagramLimits.setScript(InstagramLimits.pageSettings(AppSettings.shared, budget: ReelBudget.shared)),
+            YouTubeSpeedBumps.onScreenScript(tab?.isOnScreen ?? false) + InstagramLimits.setScript(
+                InstagramLimits.pageSettings(AppSettings.shared, budget: ReelBudget.shared)
+            ),
             in: nil, in: InstagramLimits.world
         )
         // Hidden banners often leave the page unable to scroll.

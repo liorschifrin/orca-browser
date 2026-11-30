@@ -37,6 +37,14 @@ struct ReelBudgetTests {
         #expect(budget.seen(at: now) == ["a", "b"])
     }
 
+    @Test func stopsAtTheLimit() {
+        let (budget, _) = makeBudget()
+        budget.record("a", limit: 2)
+        budget.record("b", limit: 2)
+        budget.record("c", limit: 2)
+        #expect(budget.seen() == ["a", "b"])
+    }
+
     @Test func startsOverTheNextDay() {
         let (budget, _) = makeBudget()
         let now = Date()
@@ -81,7 +89,7 @@ struct InstagramSettingsTests {
 
 /// Runs the page script in JavaScriptCore with just enough of a page around it.
 struct InstagramScriptTests {
-    private func run(path: String, limit: Int, seen: [String], onScreen: Bool = true) -> (posted: [String], wall: String?, errors: [String]) {
+    private func run(path: String, limit: Int, seen: [String], onScreen: Bool? = true) -> (posted: [String], wall: String?, errors: [String]) {
         let context = JSContext()!
         var problems: [String] = []
         context.exceptionHandler = { _, error in problems.append(error?.toString() ?? "unknown") }
@@ -91,7 +99,7 @@ struct InstagramScriptTests {
         )
         context.evaluateScript("""
         var window = this;
-        window.__orcaOnScreen = \(onScreen);
+        \(onScreen.map { "window.__orcaOnScreen = \($0);" } ?? "")
         var posted = [];
         var webkit = { messageHandlers: { \(InstagramLimits.messageName): { postMessage: (body) => posted.push(body.id) } } };
         var location = { hostname: 'www.instagram.com', pathname: '\(path)', search: '' };
@@ -148,11 +156,18 @@ struct InstagramScriptTests {
         #expect(result.wall == "That's your 2 reels for today.")
     }
 
-    @Test func aSharedReelOpenedFromOutsideIsFree() {
+    /// A page that starts on a reel can't tell a link from a reload, so it
+    /// isn't free.
+    @Test func aReelOpenedFromALinkCounts() {
         let result = run(path: "/reel/abc/", limit: 2, seen: ["x", "y"])
         #expect(result.errors.isEmpty, "\(result.errors)")
+        #expect(result.wall == "That's your 2 reels for today.")
+    }
+
+    @Test func aPageTheAppHasntPlacedDoesntCount() {
+        let result = run(path: "/reels/abc/", limit: 20, seen: [], onScreen: nil)
+        #expect(result.errors.isEmpty, "\(result.errors)")
         #expect(result.posted.isEmpty)
-        #expect(result.wall == nil)
     }
 
     @Test func leavesOtherSitesAlone() {

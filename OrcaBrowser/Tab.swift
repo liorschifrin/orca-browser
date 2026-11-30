@@ -93,6 +93,9 @@ final class Tab: Identifiable {
     /// What was already counted on this page: a page whose script retries a
     /// blocked request in a loop is still one blocked request.
     @ObservationIgnored private var countedBlockedURLs = Set<URL>()
+    /// Whether the page was last said to be on screen (`setOnScreen`), so a
+    /// new page in the same tab can be told too.
+    @ObservationIgnored private(set) var isOnScreen = false
 
     /// True when the loaded page appears to be in a language the user doesn't
     /// read (see `Translation`). Cleared when the next page starts arriving.
@@ -756,6 +759,7 @@ final class Tab: Identifiable {
     /// Tells the page whether it's on screen, so YouTube countdowns wait
     /// while it isn't, and Instagram videos only count while you see them.
     func setOnScreen(_ onScreen: Bool) {
+        isOnScreen = onScreen
         webView?.evaluateJavaScript(YouTubeSpeedBumps.onScreenScript(onScreen), in: nil, in: YouTubeSpeedBumps.world)
         webView?.evaluateJavaScript(YouTubeSpeedBumps.onScreenScript(onScreen), in: nil, in: InstagramLimits.world)
     }
