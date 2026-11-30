@@ -337,7 +337,11 @@ final class ReelBudget {
     @ObservationIgnored private let defaults: UserDefaults
     /// The day the list belongs to, as `day(for:)` names it.
     private(set) var day: String
-    private(set) var seen: [String]
+    /// The saved list. A reel from an Incognito tab is saved as a placeholder,
+    /// so it still counts but its ID never reaches the disk.
+    private var saved: [String]
+    /// The real IDs behind this launch's placeholders.
+    private var privateIDs: [String: String] = [:]
 
     private struct Saved: Codable {
         var day: String
@@ -348,34 +352,42 @@ final class ReelBudget {
         self.defaults = defaults
         let saved = defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
         day = saved?.day ?? ""
-        seen = saved?.seen ?? []
+        self.saved = saved?.seen ?? []
     }
 
     /// The reels counted on the day `now` falls in.
     func seen(at now: Date = .now) -> [String] {
-        day == Self.day(for: now) ? seen : []
+        day == Self.day(for: now) ? saved.map { privateIDs[$0] ?? $0 } : []
     }
 
     /// Counts a reel, unless `limit` reels are already counted today.
-    func record(_ id: String, limit: Int = .max, at now: Date = .now) {
+    func record(_ id: String, limit: Int = .max, isPrivate: Bool = false, at now: Date = .now) {
         let today = Self.day(for: now)
         if day != today {
             day = today
-            seen = []
+            saved = []
+            privateIDs = [:]
         }
-        guard !seen.contains(id), seen.count < limit else { return }
-        seen.append(id)
+        guard !seen(at: now).contains(id), saved.count < limit else { return }
+        if isPrivate {
+            let placeholder = "private-\(UUID().uuidString)"
+            privateIDs[placeholder] = id
+            saved.append(placeholder)
+        } else {
+            saved.append(id)
+        }
         save()
     }
 
     /// Starts today's count over.
     func reset() {
-        seen = []
+        saved = []
+        privateIDs = [:]
         save()
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(Saved(day: day, seen: seen)) {
+        if let data = try? JSONEncoder().encode(Saved(day: day, seen: saved)) {
             defaults.set(data, forKey: Self.key)
         }
     }

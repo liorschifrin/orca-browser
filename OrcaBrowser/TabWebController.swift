@@ -126,7 +126,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             // Only the tab you're looking at spends reels, and never past the
             // limit, even if another tab took the last one a moment ago.
             if tab?.isOnScreen == true, AppSettings.shared.limitsReels {
-                ReelBudget.shared.record(id, limit: AppSettings.shared.reelLimit)
+                ReelBudget.shared.record(id, limit: AppSettings.shared.reelLimit, isPrivate: tab?.isIncognito == true)
             }
             // Always answer, so the page drops a reel that wasn't counted.
             tab?.setInstagram(InstagramLimits.pageSettings(AppSettings.shared, budget: ReelBudget.shared))

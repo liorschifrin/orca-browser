@@ -37,6 +37,16 @@ struct ReelBudgetTests {
         #expect(budget.seen(at: now) == ["a", "b"])
     }
 
+    @Test func incognitoReelsCountWithoutSavingTheirIDs() {
+        let (budget, defaults) = makeBudget()
+        budget.record("secret", isPrivate: true)
+        budget.record("secret", isPrivate: true)
+        #expect(budget.seen() == ["secret"])
+        let relaunched = ReelBudget(defaults: defaults).seen()
+        #expect(relaunched.count == 1)
+        #expect(!relaunched.contains("secret"))
+    }
+
     @Test func stopsAtTheLimit() {
         let (budget, _) = makeBudget()
         budget.record("a", limit: 2)
