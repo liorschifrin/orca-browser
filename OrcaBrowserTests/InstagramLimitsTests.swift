@@ -83,7 +83,7 @@ struct InstagramSettingsTests {
         #expect(InstagramLimits.pageSettings(settings, budget: budget)?.reels == nil)
         settings.instagramFollowingOnly = false
         #expect(InstagramLimits.pageSettings(settings, budget: budget) == nil)
-        #expect(InstagramLimits.setScript(nil).hasPrefix("window.__orcaInstagram = null;"))
+        #expect(InstagramLimits.setScript(nil).contains("window.__orcaInstagram = null;"))
     }
 }
 

@@ -191,12 +191,15 @@ enum InstagramLimits {
       // Following only: once per visit to the home page, open it on the
       // following feed. The try is remembered across the reload until you
       // leave home, so if Instagram drops the address it doesn't reload again.
+      // Only with settings the app gave this page: the web view's own copy
+      // may be from before the switch was turned off.
       const openFollowing = () => {
         try {
           if (location.pathname !== "/") {
             sessionStorage.removeItem("orcaFollowingTried");
             return;
           }
+          if (!settings()?.followingOnly || !window.__orcaInstagramFromApp) return;
           if (/[?&]variant=following/.test(location.search) || sessionStorage.getItem("orcaFollowingTried")) return;
           sessionStorage.setItem("orcaFollowingTried", "1");
         } catch (error) {
@@ -222,7 +225,7 @@ enum InstagramLimits {
 
       const sweep = () => {
         notePath();
-        if (settings()?.followingOnly) openFollowing();
+        openFollowing();
         filterFeed();
 
         const value = reels();
@@ -265,8 +268,10 @@ enum InstagramLimits {
       // Videos outside the Reels tab count after 20 seconds of playing on
       // screen. Messages and stories are left alone.
       const watched = new Map();
-      // Where each video was at the last tick: a second only counts if it
-      // moved, so a video stuck loading doesn't use anything up.
+      // Where each video was at the last tick. Only the time it actually
+      // played counts, so a video stuck loading doesn't use anything up. A
+      // jump of more than a tick is a seek and a step back is a loop or a
+      // rewind: neither adds anything.
       const positions = new WeakMap();
       const tickFeed = () => {
         const value = reels();
@@ -281,8 +286,9 @@ enum InstagramLimits {
           if (!id || value.seen.has(id)) continue;
           const last = positions.get(video);
           positions.set(video, video.currentTime);
-          if (last === undefined || video.currentTime <= last) continue;
-          const seconds = (watched.get(id) || 0) + 1;
+          const played = last === undefined ? 0 : video.currentTime - last;
+          if (played <= 0 || played > 1.5) continue;
+          const seconds = (watched.get(id) || 0) + played;
           watched.set(id, seconds);
           if (seconds < 20) continue;
           if (left() > 0) {
@@ -318,7 +324,7 @@ enum InstagramLimits {
     /// settings, or nil when switched off.
     static func userScript(_ settings: PageSettings?) -> WKUserScript {
         WKUserScript(
-            source: "if (window.__orcaInstagram === undefined) { \(setScript(settings)) }" + source,
+            source: "if (window.__orcaInstagram === undefined) { \(settingsScript(settings)) }" + source,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true,
             in: world
@@ -328,6 +334,10 @@ enum InstagramLimits {
     /// JavaScript that changes the settings in a page that is already open.
     /// Run it in `world`.
     static func setScript(_ settings: PageSettings?) -> String {
+        "window.__orcaInstagramFromApp = true; " + settingsScript(settings)
+    }
+
+    private static func settingsScript(_ settings: PageSettings?) -> String {
         let json = settings.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) }
         return "window.__orcaInstagram = \(json ?? "null"); window.__applyOrcaInstagram && window.__applyOrcaInstagram();"
     }
