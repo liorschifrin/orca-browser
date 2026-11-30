@@ -34,6 +34,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         configuration.userContentController.addUserScript(
             YouTubeSpeedBumps.userScript(AppSettings.shared.speedBumpsInPage)
         )
+        configuration.userContentController.addUserScript(InstagramLimits.userScript(
+            InstagramLimits.pageSettings(AppSettings.shared, budget: ReelBudget.shared)
+        ))
         configuration.userContentController.addUserScript(BackgroundPlayback.userScript)
         configuration.userContentController.addUserScript(PlaybackControl.userScript)
         configuration.userContentController.addUserScript(VideoFullscreen.userScript)
@@ -53,6 +56,10 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
                 WeakMessageHandler(self), contentWorld: .page, name: name
             )
         }
+        // Instagram's reel count is reported from its own script world.
+        configuration.userContentController.add(
+            WeakMessageHandler(self), contentWorld: InstagramLimits.world, name: InstagramLimits.messageName
+        )
 
         #if DEBUG
         // Lets Safari's Web Inspector on a Mac attach to pages in debug builds.
@@ -86,6 +93,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
                 forName: name, contentWorld: .page
             )
         }
+        webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: InstagramLimits.messageName, contentWorld: InstagramLimits.world
+        )
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
@@ -111,6 +121,15 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             tab?.playback = state
         case YouTubeHeader.chaptersMessageName:
             tab?.isShowingChapters = true
+        case InstagramLimits.messageName:
+            guard let body = message.body as? [String: Any], let id = body["id"] as? String else { return }
+            // Only the tab you're looking at spends reels, and never past the
+            // limit, even if another tab took the last one a moment ago.
+            if tab?.isOnScreen == true, AppSettings.shared.limitsReels {
+                ReelBudget.shared.record(id, limit: AppSettings.shared.reelLimit, isPrivate: tab?.isIncognito == true)
+            }
+            // Always answer, so the page drops a reel that wasn't counted.
+            tab?.setInstagram(InstagramLimits.pageSettings(AppSettings.shared, budget: ReelBudget.shared))
         case VideoFullscreen.messageName:
             guard let body = message.body as? [String: Any], let active = body["active"] as? Bool else { return }
             VideoFullscreen.changed(webView, active: active)
@@ -204,10 +223,16 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         tab?.pageDidCommit()
         // The tap led here; what this page does next is up to the page.
         lastLinkTap = nil
-        // The YouTube countdown settings may have changed since this web view
+        // The YouTube countdown and Instagram settings may have changed since this web view
         // was made, and its user script still has the old ones.
         webView.evaluateJavaScript(
             YouTubeSpeedBumps.setScript(AppSettings.shared.speedBumpsInPage), in: nil, in: YouTubeSpeedBumps.world
+        )
+        webView.evaluateJavaScript(
+            YouTubeSpeedBumps.onScreenScript(tab?.isOnScreen ?? false) + InstagramLimits.setScript(
+                InstagramLimits.pageSettings(AppSettings.shared, budget: ReelBudget.shared)
+            ),
+            in: nil, in: InstagramLimits.world
         )
         // Hidden banners often leave the page unable to scroll.
         if ContentBlocker.shared.hidesBanners(on: webView.url, privateRules: tab?.privateRules) {

@@ -228,8 +228,11 @@ struct BrowserView: View {
             ClipboardOverlay.shared.isSuppressed = isSearching
             store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing)
         }
-        .onChange(of: isSwitching) { InteractionBudget.shared.isSwitching = isSwitching }
-        .onChange(of: store.selectedTabID) { store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing) }
+        .onChange(of: isSwitching) {
+            InteractionBudget.shared.isSwitching = isSwitching
+            store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing)
+        }
+        .onChange(of: tabsOnScreen) { store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing) }
         .onChange(of: scenePhase) {
             store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing)
             // The switch can be decided while the app is still coming forward
@@ -275,6 +278,9 @@ struct BrowserView: View {
         }
         .onChange(of: settings.speedBumpsInPage) {
             store.applySpeedBumpSettings(settings.speedBumpsInPage)
+        }
+        .onChange(of: InstagramLimits.pageSettings(settings, budget: ReelBudget.shared)) { _, new in
+            store.applyInstagramSettings(new)
         }
         .onChange(of: settings.blockRedditPrompt) {
             store.applyRedditPromptSetting(settings.blockRedditPrompt)
@@ -411,7 +417,10 @@ struct BrowserView: View {
 
     /// An Incognito tab or an Incognito search is what's on screen.
     /// The app is open and search isn't covering the pages.
-    private var pagesAreShowing: Bool { scenePhase == .active && !isSearching }
+    /// The current tab and a held link's preview over it.
+    private var tabsOnScreen: [Tab.ID?] { [store.selectedTabID, store.selectedTab?.peek?.tab.id] }
+
+    private var pagesAreShowing: Bool { scenePhase == .active && !isSearching && !isSwitching }
 
     private var isShowingPrivately: Bool {
         isSearching ? searchIsIncognito : store.selectedTab?.isIncognito == true

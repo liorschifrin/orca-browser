@@ -86,6 +86,13 @@ struct SettingsView: View {
                 } footer: {
                     Text(YouTubeToggles.footnote)
                 }
+                Section {
+                    InstagramSettings(settings: settings)
+                } header: {
+                    Text("Instagram")
+                } footer: {
+                    Text(InstagramSettings.footnote)
+                }
                 #if DEBUG
                 Section("Debug") {
                     Toggle("Show FPS, memory and build", isOn: $settings.showDebugStats)
