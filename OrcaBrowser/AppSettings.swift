@@ -159,8 +159,8 @@ final class AppSettings {
         didSet { defaults.set(reelLimit, forKey: Self.reelLimitKey) }
     }
 
-    /// Opens Instagram's home page on the feed of accounts you follow and
-    /// hides ads and suggested posts. On by default.
+    /// Hides ads and posts from accounts you don't follow in Instagram's
+    /// home feed. On by default.
     var instagramFollowingOnly: Bool {
         didSet { defaults.set(instagramFollowingOnly, forKey: Self.instagramFollowingOnlyKey) }
     }

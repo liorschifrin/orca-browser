@@ -31,5 +31,5 @@ struct InstagramSettings: View {
         }
     }
 
-    static let footnote = "Only people you follow opens the home page on the accounts you follow and hides ads and suggested posts. The reel limit counts every reel you swipe to, and a video in the feed once it plays for 20 seconds. Reels opened from your messages are free. The count starts over at 6 AM."
+    static let footnote = "Only people you follow hides ads and suggested posts in the home feed. The reel limit counts every reel you swipe to, and a video in the feed once it plays for 20 seconds. Reels opened from your messages are free. The count starts over at 6 AM."
 }

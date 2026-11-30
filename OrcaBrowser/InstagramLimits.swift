@@ -7,8 +7,8 @@ import WebKit
 ///   seconds. Past the limit, reels are covered by a card until the day
 ///   starts over at `ReelBudget.resetHour`. A reel opened from your messages
 ///   is free, though swiping on from it counts.
-/// - Following only. The home page opens on the feed of accounts you follow,
-///   and ads and suggested posts are hidden.
+/// - Following only. The home feed hides ads and posts from accounts you
+///   don't follow.
 ///
 /// The count is kept by the app (`ReelBudget`), not the page, so closing a
 /// tab or reloading doesn't start it over. The page reports each reel it
@@ -188,31 +188,6 @@ enum InstagramLimits {
         lastPath = path;
       };
 
-      // Following only: once per visit to the home page, open it on the
-      // following feed. The page the redirect lands on clears the mark it
-      // left, whatever its address, so if Instagram drops the address it
-      // doesn't reload again, and a later visit still gets redirected.
-      // Only with settings the app gave this page: the web view's own copy
-      // may be from before the switch was turned off.
-      let triedHome = false;
-      const openFollowing = () => {
-        try {
-          if (location.pathname !== "/") {
-            triedHome = false;
-            sessionStorage.removeItem("orcaFollowingTried");
-            return;
-          }
-          if (triedHome || !settings()?.followingOnly || !window.__orcaInstagramFromApp) return;
-          triedHome = true;
-          const landed = sessionStorage.getItem("orcaFollowingTried");
-          sessionStorage.removeItem("orcaFollowingTried");
-          if (landed || /[?&]variant=following/.test(location.search)) return;
-          sessionStorage.setItem("orcaFollowingTried", "1");
-        } catch (error) {
-          return;
-        }
-        location.replace("/?variant=following");
-      };
       // Ads and posts from accounts you don't follow, which show a Follow
       // button next to the name.
       const labels = new Set(["Sponsored", "Suggested for you", "Suggested posts", "Follow"]);
@@ -231,7 +206,6 @@ enum InstagramLimits {
 
       const sweep = () => {
         notePath();
-        openFollowing();
         filterFeed();
 
         const value = reels();
@@ -337,7 +311,7 @@ enum InstagramLimits {
     /// settings, or nil when switched off.
     static func userScript(_ settings: PageSettings?) -> WKUserScript {
         WKUserScript(
-            source: "if (window.__orcaInstagram === undefined) { \(settingsScript(settings)) }" + source,
+            source: "if (window.__orcaInstagram === undefined) { \(setScript(settings)) }" + source,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true,
             in: world
@@ -347,10 +321,6 @@ enum InstagramLimits {
     /// JavaScript that changes the settings in a page that is already open.
     /// Run it in `world`.
     static func setScript(_ settings: PageSettings?) -> String {
-        "window.__orcaInstagramFromApp = true; " + settingsScript(settings)
-    }
-
-    private static func settingsScript(_ settings: PageSettings?) -> String {
         let json = settings.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) }
         return "window.__orcaInstagram = \(json ?? "null"); window.__applyOrcaInstagram && window.__applyOrcaInstagram();"
     }
