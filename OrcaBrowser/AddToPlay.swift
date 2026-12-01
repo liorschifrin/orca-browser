@@ -37,18 +37,29 @@ enum AddToPlay {
         while let presented = top.presentedViewController { top = presented }
 
         weak var controller: UIViewController?
+        // The sheet is as tall as its tags (up to the full screen), so the
+        // list shows in full without scrolling.
+        let fit = UISheetPresentationController.Detent.Identifier("fit")
+        var contentHeight: CGFloat = 320
         let host = UIHostingController(rootView: PlayTagSheet(
             settings: AppSettings.shared,
             sync: PlayTagSync.shared,
             onAdd: { tags in
                 controller?.dismiss(animated: true) { run(with: url, tags: tags) }
             },
-            onCancel: { controller?.dismiss(animated: true) }
+            onCancel: { controller?.dismiss(animated: true) },
+            onHeightChange: { height in
+                contentHeight = height
+                guard let sheet = controller?.sheetPresentationController else { return }
+                sheet.animateChanges { sheet.invalidateDetents() }
+            }
         ))
         controller = host
         if let sheet = host.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
-            sheet.prefersGrabberVisible = true
+            sheet.detents = [.custom(identifier: fit) { context in
+                min(contentHeight, context.maximumDetentValue)
+            }]
+            sheet.preferredCornerRadius = 24
         }
         top.present(host, animated: true)
     }
@@ -144,72 +155,47 @@ final class PlayTagSync {
     }
 }
 
-/// Pick any number of tags, or none, then Add. The list is Play's, fetched
-/// the first time and refreshed with the button at the top.
+/// Pick any number of tags, or none, then Add. Styled like the playback
+/// bar's speed list: plain rows on a material card, chosen rows filled. The
+/// list is Play's, fetched the first time and refreshed with the arrow.
 private struct PlayTagSheet: View {
     @Bindable var settings: AppSettings
     let sync: PlayTagSync
     let onAdd: ([String]) -> Void
     let onCancel: () -> Void
+    let onHeightChange: (CGFloat) -> Void
 
     @State private var selected: Set<String> = []
 
+    private static let rowHeight: CGFloat = 44
+
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(settings.playTags, id: \.self) { tag in
-                        Button {
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            if selected.contains(tag) { selected.remove(tag) } else { selected.insert(tag) }
-                        } label: {
-                            HStack {
-                                Text(tag)
-                                Spacer()
-                                Image(systemName: selected.contains(tag) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selected.contains(tag) ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
-                                    .font(.title3)
-                            }
-                            .contentShape(.rect)
-                        }
-                        // Keeps the names in the text color, not the tint.
-                        .buttonStyle(.plain)
-                    }
-                } footer: {
-                    footer
-                }
+        VStack(spacing: 14) {
+            header
+            // Scrolls only when there are more tags than fit on screen.
+            ViewThatFits(in: .vertical) {
+                tagCard
+                ScrollView { tagCard }.scrollBounceBehavior(.basedOnSize)
             }
-            .overlay {
-                if settings.playTags.isEmpty && sync.isFetching {
-                    ProgressView("Getting tags from Play…")
-                }
+            footer
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 8)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(alignment: .top) {
+            // The natural height, before the sheet's own height is applied.
+            VStack(spacing: 14) {
+                header
+                tagCard
+                footer
             }
-            .navigationTitle("Add to Play")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: onCancel)
-                }
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 6) {
-                        Text("Add to Play").font(.headline)
-                        Button(action: sync.fetch) {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .disabled(sync.isFetching)
-                        .accessibilityLabel("Refresh Tags from Play")
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
-                        UINotificationFeedbackGenerator().notificationOccurred(.success)
-                        // In the list's order, not the order they were tapped.
-                        onAdd(settings.playTags.filter(selected.contains))
-                    }
-                    .fontWeight(.semibold)
-                }
-            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, 8)
+            .fixedSize(horizontal: false, vertical: true)
+            .hidden()
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeightChange($0) }
         }
         // The first time, there's nothing to choose from yet.
         .onAppear { if settings.playTags.isEmpty && !sync.isFetching { sync.fetch() } }
@@ -217,11 +203,108 @@ private struct PlayTagSheet: View {
         .onChange(of: settings.playTags) { selected.formIntersection(settings.playTags) }
     }
 
+    private var header: some View {
+        HStack(spacing: 8) {
+            Button("Cancel", action: onCancel)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .frame(height: 34)
+                .background(.thinMaterial, in: .rect(cornerRadius: 8, style: .continuous))
+                .buttonStyle(.plain)
+
+            Spacer(minLength: 0)
+            Text("Add to Play").font(.headline)
+            Button(action: sync.fetch) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .background(.thinMaterial, in: .rect(cornerRadius: 8, style: .continuous))
+                    .rotationEffect(.degrees(sync.isFetching ? 360 : 0))
+                    .animation(sync.isFetching ? .linear(duration: 1).repeatForever(autoreverses: false) : .default,
+                               value: sync.isFetching)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+            .disabled(sync.isFetching)
+            .accessibilityLabel("Refresh Tags from Play")
+            Spacer(minLength: 0)
+
+            Button {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                // In the list's order, not the order they were tapped.
+                onAdd(settings.playTags.filter(selected.contains))
+            } label: {
+                Text(selected.isEmpty ? "Add" : "Add \(selected.count)")
+                    .font(.system(size: 15, weight: .semibold))
+                    .contentTransition(.numericText())
+                    .foregroundStyle(Color(.systemBackground))
+                    .padding(.horizontal, 14)
+                    .frame(height: 34)
+                    .background(Color(.label), in: .rect(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(selected.isEmpty ? "Add" : "Add with \(selected.count) tags")
+        }
+    }
+
+    @ViewBuilder private var tagCard: some View {
+        if settings.playTags.isEmpty {
+            Group {
+                if sync.isFetching {
+                    ProgressView("Getting tags from Play…")
+                } else {
+                    Text("No tags yet")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.subheadline)
+            .frame(maxWidth: .infinity, minHeight: Self.rowHeight * 2)
+            .background(.regularMaterial, in: .rect(cornerRadius: 16, style: .continuous))
+        } else {
+            VStack(spacing: 0) {
+                ForEach(settings.playTags, id: \.self) { tag in
+                    row(tag)
+                }
+            }
+            .background(.regularMaterial)
+            .clipShape(.rect(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    private func row(_ tag: String) -> some View {
+        let isOn = selected.contains(tag)
+        return Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            withAnimation(.easeOut(duration: 0.12)) {
+                if isOn { selected.remove(tag) } else { selected.insert(tag) }
+            }
+        } label: {
+            HStack {
+                Text(tag)
+                    .font(.subheadline.weight(isOn ? .semibold : .regular))
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if isOn {
+                    Image(systemName: "checkmark").font(.footnote.weight(.bold))
+                }
+            }
+            .foregroundStyle(isOn ? Color.white : Color.primary)
+            .padding(.horizontal, 16)
+            .frame(height: Self.rowHeight)
+            .background { if isOn { Color.black.opacity(0.75) } }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
     @ViewBuilder private var footer: some View {
         if let problem = sync.problem {
-            Text(problem).foregroundStyle(.red)
+            Text(problem).font(.footnote).foregroundStyle(.red)
         } else if settings.playTags.isEmpty && !sync.isFetching {
             Text("Tap \(Image(systemName: "arrow.clockwise")) to get your tags from Play.")
+                .font(.footnote).foregroundStyle(.secondary)
         }
     }
 }
