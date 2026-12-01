@@ -11,6 +11,8 @@ import SwiftUI
     var body: some Scene {
         WindowGroup {
             BrowserView()
+                // Shortcuts returns here, with Play's tags when asked for them.
+                .onOpenURL { PlayTagSync.shared.handle($0) }
         }
     }
 }

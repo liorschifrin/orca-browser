@@ -16,11 +16,28 @@ struct AddToPlayTests {
         #expect(AddToPlay.input(url: url, tags: []) == #"{"tags":[],"url":"https://youtu.be/abc"}"#)
     }
 
-    @Test func addingTrimsSortsAndSkipsDuplicates() {
-        var tags = ["Music"]
-        #expect(AddToPlay.adding("  cooking ", to: &tags) == "cooking")
-        #expect(AddToPlay.adding("MUSIC", to: &tags) == "Music")
-        #expect(AddToPlay.adding("   ", to: &tags) == nil)
-        #expect(tags == ["cooking", "Music"])
+    @Test func shortcutOutputBecomesTagsInPlaysOrder() {
+        #expect(AddToPlay.tags(fromShortcutOutput: "Music\n  Cooking \n\nmusic\r\nWatch Later\n") == ["Music", "Cooking", "Watch Later"])
+        #expect(AddToPlay.tags(fromShortcutOutput: "").isEmpty)
+    }
+
+    @MainActor @Test func callbackStoresTagsOrReportsProblems() throws {
+        let defaults = try #require(UserDefaults(suiteName: "AddToPlayTests"))
+        defaults.removePersistentDomain(forName: "AddToPlayTests")
+        let settings = AppSettings(defaults: defaults)
+        let sync = PlayTagSync.shared
+
+        #expect(!sync.handle(URL(string: "orcabrowser://")!, settings: settings))
+
+        #expect(sync.handle(URL(string: "orcabrowser://play-tags/success?result=Music%0ACooking")!, settings: settings))
+        #expect(settings.playTags == ["Music", "Cooking"])
+        #expect(sync.problem == nil)
+
+        sync.handle(URL(string: "orcabrowser://play-tags/cancel")!, settings: settings)
+        #expect(settings.playTags == ["Music", "Cooking"])
+
+        sync.handle(URL(string: "orcabrowser://play-tags/error?errorMessage=Nope")!, settings: settings)
+        #expect(sync.problem == "Nope")
+        #expect(settings.playTags == ["Music", "Cooking"])
     }
 }

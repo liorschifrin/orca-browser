@@ -6,12 +6,20 @@ import UIKit
 /// switches to the Shortcuts app to run it, then Shortcuts hands control back
 /// through the app's orcabrowser:// address.
 ///
-/// The shortcut receives text holding a dictionary:
+/// The tags come from Play through a second shortcut, "Get Play Tags", which
+/// outputs the tag names (a list, or one per line). Orca keeps the last list
+/// and fetches it again on request.
+///
+/// "Add Video to Play" receives text holding a dictionary:
 /// `{"url": "https://…", "tags": ["Cooking", "Later"]}`. It reads it with
 /// "Get Dictionary from Input", then passes `url` and `tags` to Play.
 enum AddToPlay {
-    /// Must match the shortcut's name in the Shortcuts app exactly.
+    /// Must match the shortcuts' names in the Shortcuts app exactly.
     static let shortcutName = "Add Video to Play"
+    static let tagsShortcutName = "Get Play Tags"
+
+    /// The return address for "Get Play Tags"; Shortcuts adds the outcome.
+    static let tagsCallbackHost = "play-tags"
 
     /// Asks for tags over whatever is showing (a sheet included), then runs
     /// the shortcut. Cancelling adds nothing.
@@ -25,6 +33,7 @@ enum AddToPlay {
         weak var controller: UIViewController?
         let host = UIHostingController(rootView: PlayTagSheet(
             settings: AppSettings.shared,
+            sync: PlayTagSync.shared,
             onAdd: { tags in
                 controller?.dismiss(animated: true) { run(with: url, tags: tags) }
             },
@@ -48,49 +57,96 @@ enum AddToPlay {
     @MainActor
     static func run(with url: URL, tags: [String]) {
         ClipboardCache.shared.copy(url)
+        open(shortcut: shortcutName, text: input(url: url, tags: tags), returningTo: "orcabrowser://")
+    }
 
+    /// Runs `name` through Shortcuts' x-callback-url, which comes back to
+    /// `base` (plus /success, /cancel or /error when it has a path to add to).
+    @MainActor
+    static func open(shortcut name: String, text: String? = nil, returningTo base: String, withOutcome: Bool = false) {
         var components = URLComponents()
         components.scheme = "shortcuts"
         components.host = "x-callback-url"
         components.path = "/run-shortcut"
-        components.queryItems = [
-            URLQueryItem(name: "name", value: shortcutName),
-            URLQueryItem(name: "input", value: "text"),
-            URLQueryItem(name: "text", value: input(url: url, tags: tags)),
-            // Shortcuts returns here when done (or cancelled).
-            URLQueryItem(name: "x-success", value: "orcabrowser://"),
-            URLQueryItem(name: "x-cancel", value: "orcabrowser://"),
-            URLQueryItem(name: "x-error", value: "orcabrowser://"),
-        ]
+        var items = [URLQueryItem(name: "name", value: name)]
+        if let text {
+            items += [URLQueryItem(name: "input", value: "text"), URLQueryItem(name: "text", value: text)]
+        }
+        for outcome in ["success", "cancel", "error"] {
+            items.append(URLQueryItem(name: "x-\(outcome)", value: withOutcome ? "\(base)/\(outcome)" : base))
+        }
+        components.queryItems = items
         if let shortcutURL = components.url {
             UIApplication.shared.open(shortcutURL)
         }
     }
 
-    /// Adds `name` to `tags` unless it's blank or already there (ignoring
-    /// case). Returns the tag as stored, for selecting it.
-    static func adding(_ name: String, to tags: inout [String]) -> String? {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if let existing = tags.first(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            return existing
-        }
-        tags.append(trimmed)
-        tags.sort { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-        return trimmed
+    /// The tag names in a shortcut's text output: one per line, trimmed,
+    /// without blanks or repeats (ignoring case), in Play's order.
+    static func tags(fromShortcutOutput output: String) -> [String] {
+        var seen = Set<String>()
+        return output
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
     }
 }
 
-/// Pick any number of tags, or none, then Add. New tags are typed at the
-/// bottom and kept for next time; swipe one away to forget it.
+/// Fetches Play's tags by running "Get Play Tags" and reading its result
+/// from the address Shortcuts returns to.
+@MainActor
+@Observable
+final class PlayTagSync {
+    static let shared = PlayTagSync()
+
+    var isFetching = false
+    var problem: String?
+
+    private init() {}
+
+    func fetch() {
+        isFetching = true
+        problem = nil
+        AddToPlay.open(
+            shortcut: AddToPlay.tagsShortcutName,
+            returningTo: "orcabrowser://\(AddToPlay.tagsCallbackHost)",
+            withOutcome: true
+        )
+    }
+
+    /// Handles orcabrowser://play-tags/…; returns false for other addresses.
+    @discardableResult
+    func handle(_ url: URL, settings: AppSettings = .shared) -> Bool {
+        guard url.scheme == "orcabrowser", url.host == AddToPlay.tagsCallbackHost else { return false }
+        isFetching = false
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        switch url.lastPathComponent {
+        case "success":
+            let tags = AddToPlay.tags(fromShortcutOutput: query.first { $0.name == "result" }?.value ?? "")
+            if tags.isEmpty {
+                problem = "\"\(AddToPlay.tagsShortcutName)\" didn't return any tags."
+            } else {
+                settings.playTags = tags
+            }
+        case "error":
+            problem = query.first { $0.name == "errorMessage" }?.value
+                ?? "\"\(AddToPlay.tagsShortcutName)\" didn't run. Check it exists in Shortcuts."
+        default:
+            break // Cancelled: keep the list as it was.
+        }
+        return true
+    }
+}
+
+/// Pick any number of tags, or none, then Add. The list is Play's, fetched
+/// the first time and refreshed with the button at the top.
 private struct PlayTagSheet: View {
     @Bindable var settings: AppSettings
+    let sync: PlayTagSync
     let onAdd: ([String]) -> Void
     let onCancel: () -> Void
 
     @State private var selected: Set<String> = []
-    @State private var newTag = ""
-    @FocusState private var isTyping: Bool
 
     var body: some View {
         NavigationStack {
@@ -102,7 +158,7 @@ private struct PlayTagSheet: View {
                             if selected.contains(tag) { selected.remove(tag) } else { selected.insert(tag) }
                         } label: {
                             HStack {
-                                Text(tag).foregroundStyle(.primary)
+                                Text(tag)
                                 Spacer()
                                 Image(systemName: selected.contains(tag) ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(selected.contains(tag) ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
@@ -113,22 +169,13 @@ private struct PlayTagSheet: View {
                         // Keeps the names in the text color, not the tint.
                         .buttonStyle(.plain)
                     }
-                    .onDelete { offsets in
-                        for index in offsets { selected.remove(settings.playTags[index]) }
-                        settings.playTags.remove(atOffsets: offsets)
-                    }
-
-                    HStack {
-                        Image(systemName: "plus.circle.fill").foregroundStyle(.tint).font(.title3)
-                        TextField("New Tag", text: $newTag)
-                            .focused($isTyping)
-                            .submitLabel(.done)
-                            .onSubmit(addNewTag)
-                    }
                 } footer: {
-                    if settings.playTags.isEmpty {
-                        Text("Add the tags you use in Play. They're kept for next time.")
-                    }
+                    footer
+                }
+            }
+            .overlay {
+                if settings.playTags.isEmpty && sync.isFetching {
+                    ProgressView("Getting tags from Play…")
                 }
             }
             .navigationTitle("Add to Play")
@@ -137,9 +184,19 @@ private struct PlayTagSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", action: onCancel)
                 }
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 6) {
+                        Text("Add to Play").font(.headline)
+                        Button(action: sync.fetch) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .disabled(sync.isFetching)
+                        .accessibilityLabel("Refresh Tags from Play")
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Add") {
-                        addNewTag()
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                         // In the list's order, not the order they were tapped.
                         onAdd(settings.playTags.filter(selected.contains))
@@ -148,13 +205,17 @@ private struct PlayTagSheet: View {
                 }
             }
         }
+        // The first time, there's nothing to choose from yet.
+        .onAppear { if settings.playTags.isEmpty && !sync.isFetching { sync.fetch() } }
+        // A refreshed list may have dropped a selected tag.
+        .onChange(of: settings.playTags) { selected.formIntersection(settings.playTags) }
     }
 
-    /// A typed tag is added and selected, so typing one and tapping Add works.
-    private func addNewTag() {
-        if let tag = AddToPlay.adding(newTag, to: &settings.playTags) {
-            selected.insert(tag)
+    @ViewBuilder private var footer: some View {
+        if let problem = sync.problem {
+            Text(problem).foregroundStyle(.red)
+        } else if settings.playTags.isEmpty && !sync.isFetching {
+            Text("Tap \(Image(systemName: "arrow.clockwise")) to get your tags from Play.")
         }
-        newTag = ""
     }
 }

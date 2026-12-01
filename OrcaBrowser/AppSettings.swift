@@ -119,8 +119,8 @@ final class AppSettings {
         didSet { defaults.set(showsPlaybackBar, forKey: Self.showsPlaybackBarKey) }
     }
 
-    /// The tags offered when adding a video to Play, kept in Orca because
-    /// Play's own list can't be read without a trip to Shortcuts.
+    /// The tags offered when adding a video to Play: the last list fetched
+    /// from Play by the "Get Play Tags" shortcut.
     var playTags: [String] {
         didSet { defaults.set(playTags, forKey: Self.playTagsKey) }
     }
