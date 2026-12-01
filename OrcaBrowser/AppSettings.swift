@@ -23,6 +23,7 @@ final class AppSettings {
     private static let playTagsKey = "playTags"
     private static let hasFetchedPlayTagsKey = "hasFetchedPlayTags"
     private static let hidesOpenAppKey = "hidesOpenApp"
+    private static let showsSponsorSkipKey = "showsSponsorSkip"
     private static let showsHeaderToolsKey = "showsHeaderTools"
     private static let slowsDownYouTubeKey = "slowsDownYouTube"
     private static let speedBumpsKey = "speedBumps.v1"
@@ -118,6 +119,12 @@ final class AppSettings {
     /// pages. On by default.
     var showsPlaybackBar: Bool {
         didSet { defaults.set(showsPlaybackBar, forKey: Self.showsPlaybackBarKey) }
+    }
+
+    /// Offers to skip a video's sponsored segment while it plays, from
+    /// SponsorBlock's list. On by default.
+    var showsSponsorSkip: Bool {
+        didSet { defaults.set(showsSponsorSkip, forKey: Self.showsSponsorSkipKey) }
     }
 
     /// The tags offered when adding a video to Play: the last list fetched
@@ -244,6 +251,7 @@ final class AppSettings {
         self.playTags = playTags
         hasFetchedPlayTags = defaults.bool(forKey: Self.hasFetchedPlayTagsKey) || !playTags.isEmpty
         hidesOpenApp = defaults.object(forKey: Self.hidesOpenAppKey) as? Bool ?? true
+        showsSponsorSkip = defaults.object(forKey: Self.showsSponsorSkipKey) as? Bool ?? true
         showsHeaderTools = defaults.object(forKey: Self.showsHeaderToolsKey) as? Bool ?? true
         slowsDownYouTube = defaults.object(forKey: Self.slowsDownYouTubeKey) as? Bool ?? true
         speedBumps = defaults.data(forKey: Self.speedBumpsKey)

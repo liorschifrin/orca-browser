@@ -402,6 +402,13 @@ final class BrowserStore {
         }
     }
 
+    /// The skip sponsors switch changed.
+    func applySponsorSetting() {
+        for tab in liveTabs {
+            tab.sponsorSettingChanged()
+        }
+    }
+
     /// Makes `tab` the current tab. If its video is in picture in picture, the
     /// video comes back into the page, unless the caller says it's already
     /// doing that.
