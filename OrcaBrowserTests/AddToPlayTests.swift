@@ -27,16 +27,17 @@ struct AddToPlayTests {
         let settings = AppSettings(defaults: defaults)
         let sync = PlayTagSync.shared
 
-        #expect(!sync.handle(URL(string: "orcabrowser://")!, settings: settings))
+        #expect(!sync.handle(URL(string: AddToPlay.returnAddress)!, settings: settings))
+        #expect(!sync.handle(URL(string: "otherapp://play-tags/success?result=Nope")!, settings: settings))
 
-        #expect(sync.handle(URL(string: "orcabrowser://play-tags/success?result=Music%0ACooking")!, settings: settings))
+        #expect(sync.handle(URL(string: AddToPlay.returnAddress + "play-tags/success?result=Music%0ACooking")!, settings: settings))
         #expect(settings.playTags == ["Music", "Cooking"])
         #expect(sync.problem == nil)
 
-        sync.handle(URL(string: "orcabrowser://play-tags/cancel")!, settings: settings)
+        sync.handle(URL(string: AddToPlay.returnAddress + "play-tags/cancel")!, settings: settings)
         #expect(settings.playTags == ["Music", "Cooking"])
 
-        sync.handle(URL(string: "orcabrowser://play-tags/error?errorMessage=Nope")!, settings: settings)
+        sync.handle(URL(string: AddToPlay.returnAddress + "play-tags/error?errorMessage=Nope")!, settings: settings)
         #expect(sync.problem == "Nope")
         #expect(settings.playTags == ["Music", "Cooking"])
     }

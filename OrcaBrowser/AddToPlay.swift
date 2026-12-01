@@ -4,7 +4,7 @@ import UIKit
 /// Adds a YouTube video to Play. Orca asks which tags to use, then runs the
 /// "Add Video from Dictionary" shortcut with the address and tags. iOS briefly
 /// switches to the Shortcuts app to run it, then Shortcuts hands control back
-/// through the app's orcabrowser:// address.
+/// through the app's own URL scheme.
 ///
 /// The tags come from Play through a second shortcut, "Get Play Tags", which
 /// outputs the tag names (a list, or one per line). Orca keeps the last list
@@ -20,6 +20,12 @@ enum AddToPlay {
 
     /// The return address for "Get Play Tags"; Shortcuts adds the outcome.
     static let tagsCallbackHost = "play-tags"
+
+    /// This app's scheme: its lowercased bundle ID (see AppInfo.plist). Test
+    /// slots have their own bundle IDs, so Shortcuts returns to the app that
+    /// ran it; without one, fall back to the regular app.
+    static let scheme = (Bundle.main.bundleIdentifier ?? "com.liorschifrin.OrcaBrowser").lowercased()
+    static let returnAddress = "\(scheme)://"
 
     /// Asks for tags over whatever is showing (a sheet included), then runs
     /// the shortcut. Cancelling adds nothing.
@@ -57,7 +63,7 @@ enum AddToPlay {
     @MainActor
     static func run(with url: URL, tags: [String]) {
         ClipboardCache.shared.copy(url)
-        open(shortcut: shortcutName, text: input(url: url, tags: tags), returningTo: "orcabrowser://")
+        open(shortcut: shortcutName, text: input(url: url, tags: tags), returningTo: returnAddress)
     }
 
     /// Runs `name` through Shortcuts' x-callback-url, which comes back to
@@ -109,15 +115,15 @@ final class PlayTagSync {
         problem = nil
         AddToPlay.open(
             shortcut: AddToPlay.tagsShortcutName,
-            returningTo: "orcabrowser://\(AddToPlay.tagsCallbackHost)",
+            returningTo: AddToPlay.returnAddress + AddToPlay.tagsCallbackHost,
             withOutcome: true
         )
     }
 
-    /// Handles orcabrowser://play-tags/…; returns false for other addresses.
+    /// Handles <scheme>://play-tags/…; returns false for other addresses.
     @discardableResult
     func handle(_ url: URL, settings: AppSettings = .shared) -> Bool {
-        guard url.scheme == "orcabrowser", url.host == AddToPlay.tagsCallbackHost else { return false }
+        guard url.scheme == AddToPlay.scheme, url.host == AddToPlay.tagsCallbackHost else { return false }
         isFetching = false
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         switch url.lastPathComponent {
