@@ -6,8 +6,10 @@ import WebKit
 /// - The video on a watch page. The description and comments stay open. It
 ///   can also be opened for listening only, after its own countdown: the
 ///   video plays with the picture still covered, for music and podcasts.
-/// - The other videos under it. Unlocks on a watch page last for that one
-///   video, so the next video (autoplay included) is locked again.
+/// - The other videos under it, and the list of a mix YouTube made up for
+///   it (opening a recommended video often starts one). Unlocks on a watch
+///   page last for that one video, so the next video (autoplay and the next
+///   in a mix included) is locked again. Playlists you chose stay open.
 /// Search, subscriptions and channels aren't touched, so a video you went
 /// looking for is only one countdown away.
 ///
@@ -53,7 +55,10 @@ enum YouTubeSpeedBumps {
       const style = document.createElement("style");
       style.textContent = `
         html.orca-lock-home ytm-browse,
-        html.orca-lock-related .related-items-container { display: none !important; }
+        html.orca-lock-related .related-items-container,
+        html.orca-lock-related ytm-item-section-renderer[section-identifier="related-items"],
+        html.orca-lock-mix ytm-playlist-engagement-panel,
+        html.orca-lock-mix ytm-engagement-panel-section-list-renderer.engagement-panel-playlist { display: none !important; }
         .orca-bump {
           display: flex; flex-direction: column; align-items: center; justify-content: center;
           gap: 12px; padding: 24px 16px; box-sizing: border-box; text-align: center;
@@ -106,6 +111,9 @@ enum YouTubeSpeedBumps {
       };
 
       const videoID = () => location.pathname === "/watch" ? new URLSearchParams(location.search).get("v") : null;
+      // A mix is a playlist YouTube made from recommendations; its ID starts
+      // with "RD". Playlists people made don't.
+      const isMix = () => (new URLSearchParams(location.search).get("list") || "").startsWith("RD");
       const isLocked = (key) => !!settings() && key != null && !unlocked.has(key);
       // The video may play: it was opened for watching or for listening.
       const mayPlay = (id) => !id || !isLocked("watch:" + id) || !isLocked("listen:" + id);
@@ -256,8 +264,14 @@ enum YouTubeSpeedBumps {
           remove("orca-bump-player");
         }
 
-        const related = document.querySelector(".related-items-container");
+        // Usually one container holds the sections of videos, but some
+        // accounts get the sections without it. A mix's list stands in when
+        // neither is there, so the card still has a place.
+        const related = document.querySelector(
+          '.related-items-container, ytm-item-section-renderer[section-identifier="related-items"]')
+          || (isMix() ? document.querySelector("ytm-playlist-engagement-panel") : null);
         root.classList.toggle("orca-lock-related", isLocked(relatedKey));
+        root.classList.toggle("orca-lock-mix", isLocked(relatedKey) && isMix());
         if (isLocked(relatedKey) && related) {
           const element = card("orca-bump-related", "More videos are hidden.",
                                [{ label: "Show more videos", key: relatedKey }]);
