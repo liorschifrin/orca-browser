@@ -573,7 +573,7 @@ struct LinkPreview: View {
             // The peek closes first; the tag picker opens over the page.
             let url = currentURL
             close(onDismiss)
-            AddToPlay.chooseTags(for: url)
+            AddToPlay.chooseTags(for: url, isPrivate: previewTab.isIncognito)
         }
     }
 }

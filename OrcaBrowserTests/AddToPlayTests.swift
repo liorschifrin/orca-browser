@@ -40,5 +40,11 @@ struct AddToPlayTests {
         sync.handle(URL(string: AddToPlay.returnAddress + "play-tags/error?errorMessage=Nope")!, settings: settings)
         #expect(sync.problem == "Nope")
         #expect(settings.playTags == ["Music", "Cooking"])
+
+        // Play now has no tags: the old ones go too.
+        sync.handle(URL(string: AddToPlay.returnAddress + "play-tags/success")!, settings: settings)
+        #expect(settings.playTags.isEmpty)
+        #expect(sync.problem != nil)
+        #expect(!sync.isFetching)
     }
 }

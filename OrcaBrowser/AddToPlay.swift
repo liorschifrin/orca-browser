@@ -28,9 +28,10 @@ enum AddToPlay {
     static let returnAddress = "\(scheme)://"
 
     /// Asks for tags over whatever is showing (a sheet included), then runs
-    /// the shortcut. Cancelling adds nothing.
+    /// the shortcut. Cancelling adds nothing. A private tab's picker closes
+    /// when Orca leaves the screen, as the incognito window locks then.
     @MainActor
-    static func chooseTags(for url: URL) {
+    static func chooseTags(for url: URL, isPrivate: Bool) {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
               var top = scene.windows.first(where: \.isKeyWindow)?.rootViewController
         else { return }
@@ -62,6 +63,15 @@ enum AddToPlay {
             sheet.preferredCornerRadius = 24
         }
         top.present(host, animated: true)
+
+        if isPrivate {
+            Task { @MainActor [weak host] in
+                for await _ in NotificationCenter.default.notifications(named: UIApplication.didEnterBackgroundNotification) {
+                    host?.dismiss(animated: false)
+                    break
+                }
+            }
+        }
     }
 
     /// The text handed to the shortcut.
@@ -80,7 +90,8 @@ enum AddToPlay {
     /// Runs `name` through Shortcuts' x-callback-url, which comes back to
     /// `base` (plus /success, /cancel or /error when it has a path to add to).
     @MainActor
-    static func open(shortcut name: String, text: String? = nil, returningTo base: String, withOutcome: Bool = false) {
+    static func open(shortcut name: String, text: String? = nil, returningTo base: String, withOutcome: Bool = false,
+                     completion: ((Bool) -> Void)? = nil) {
         var components = URLComponents()
         components.scheme = "shortcuts"
         components.host = "x-callback-url"
@@ -93,9 +104,11 @@ enum AddToPlay {
             items.append(URLQueryItem(name: "x-\(outcome)", value: withOutcome ? "\(base)/\(outcome)" : base))
         }
         components.queryItems = items
-        if let shortcutURL = components.url {
-            UIApplication.shared.open(shortcutURL)
+        guard let shortcutURL = components.url else {
+            completion?(false)
+            return
         }
+        UIApplication.shared.open(shortcutURL, completionHandler: completion)
     }
 
     /// The tag names in a shortcut's text output: one per line, trimmed,
@@ -119,6 +132,9 @@ final class PlayTagSync {
     var isFetching = false
     var problem: String?
 
+    /// Gives up on a fetch that never called back.
+    @ObservationIgnored private var watchdog: Task<Void, Never>?
+
     private init() {}
 
     func fetch() {
@@ -128,22 +144,44 @@ final class PlayTagSync {
             shortcut: AddToPlay.tagsShortcutName,
             returningTo: AddToPlay.returnAddress + AddToPlay.tagsCallbackHost,
             withOutcome: true
-        )
+        ) { [weak self] opened in
+            guard let self, !opened else { return }
+            self.finish(problem: "Couldn't open Shortcuts.")
+        }
+        // Coming back without an answer (switched back by hand, or Shortcuts
+        // never replied) shouldn't leave refresh stuck. The answer arrives as
+        // Orca becomes active, so allow it a moment.
+        watchdog?.cancel()
+        watchdog = Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification) {
+                break
+            }
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, self.isFetching else { return }
+            self.finish(problem: nil)
+        }
+    }
+
+    private func finish(problem: String?) {
+        watchdog?.cancel()
+        watchdog = nil
+        isFetching = false
+        self.problem = problem
     }
 
     /// Handles <scheme>://play-tags/…; returns false for other addresses.
     @discardableResult
     func handle(_ url: URL, settings: AppSettings = .shared) -> Bool {
         guard url.scheme == AddToPlay.scheme, url.host == AddToPlay.tagsCallbackHost else { return false }
-        isFetching = false
+        finish(problem: nil)
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         switch url.lastPathComponent {
         case "success":
+            // Play's list replaces the old one, even when it's now empty.
             let tags = AddToPlay.tags(fromShortcutOutput: query.first { $0.name == "result" }?.value ?? "")
+            settings.playTags = tags
             if tags.isEmpty {
                 problem = "\"\(AddToPlay.tagsShortcutName)\" didn't return any tags."
-            } else {
-                settings.playTags = tags
             }
         case "error":
             problem = query.first { $0.name == "errorMessage" }?.value

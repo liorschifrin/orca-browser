@@ -118,7 +118,7 @@ struct BottomBar: View {
                 if let url = tab.url {
                     CopyURLButton(url: url)
                     if tab.isYouTube {
-                        AddToPlayButton(url: url)
+                        AddToPlayButton(url: url, isPrivate: tab.isIncognito)
                     }
                 }
                 Spacer()
@@ -179,11 +179,12 @@ private struct CopyURLButton: View {
 /// Asks for tags, then adds the video to Play. Only shown on YouTube.
 private struct AddToPlayButton: View {
     let url: URL
+    let isPrivate: Bool
 
     var body: some View {
         Button {
             UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.5)
-            AddToPlay.chooseTags(for: url)
+            AddToPlay.chooseTags(for: url, isPrivate: isPrivate)
         } label: {
             CapsuleIcon(systemName: "text.badge.plus")
         }
