@@ -45,6 +45,7 @@ enum AddToPlay {
         let host = UIHostingController(rootView: PlayTagSheet(
             settings: AppSettings.shared,
             sync: PlayTagSync.shared,
+            isPrivate: isPrivate,
             onAdd: { tags in
                 controller?.dismiss(animated: true) { run(with: url, tags: tags) }
             },
@@ -199,6 +200,9 @@ final class PlayTagSync {
 private struct PlayTagSheet: View {
     @Bindable var settings: AppSettings
     let sync: PlayTagSync
+    /// From a private tab: fetching would leave Orca and lock incognito, so
+    /// it uses the tags already fetched and never fetches itself.
+    let isPrivate: Bool
     let onAdd: ([String]) -> Void
     let onCancel: () -> Void
     let onHeightChange: (CGFloat) -> Void
@@ -236,7 +240,7 @@ private struct PlayTagSheet: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeightChange($0) }
         }
         // The first time, there's nothing to choose from yet.
-        .onAppear { if settings.playTags.isEmpty && !sync.isFetching { sync.fetch() } }
+        .onAppear { if settings.playTags.isEmpty && !sync.isFetching && !isPrivate { sync.fetch() } }
         // A refreshed list may have dropped a selected tag.
         .onChange(of: settings.playTags) { selected.formIntersection(settings.playTags) }
     }
@@ -253,19 +257,7 @@ private struct PlayTagSheet: View {
 
             Spacer(minLength: 0)
             Text("Add to Play").font(.headline)
-            Button(action: sync.fetch) {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 13, weight: .semibold))
-                    .frame(width: 28, height: 28)
-                    .background(.thinMaterial, in: .rect(cornerRadius: 8, style: .continuous))
-                    .rotationEffect(.degrees(sync.isFetching ? 360 : 0))
-                    .animation(sync.isFetching ? .linear(duration: 1).repeatForever(autoreverses: false) : .default,
-                               value: sync.isFetching)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.primary)
-            .disabled(sync.isFetching)
-            .accessibilityLabel("Refresh Tags from Play")
+            if !isPrivate { refreshButton }
             Spacer(minLength: 0)
 
             Button {
@@ -284,6 +276,22 @@ private struct PlayTagSheet: View {
             .buttonStyle(.plain)
             .accessibilityLabel(selected.isEmpty ? "Add" : "Add with \(selected.count) tags")
         }
+    }
+
+    private var refreshButton: some View {
+        Button(action: sync.fetch) {
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 28, height: 28)
+                .background(.thinMaterial, in: .rect(cornerRadius: 8, style: .continuous))
+                .rotationEffect(.degrees(sync.isFetching ? 360 : 0))
+                .animation(sync.isFetching ? .linear(duration: 1).repeatForever(autoreverses: false) : .default,
+                           value: sync.isFetching)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .disabled(sync.isFetching)
+        .accessibilityLabel("Refresh Tags from Play")
     }
 
     @ViewBuilder private var tagCard: some View {
@@ -340,6 +348,9 @@ private struct PlayTagSheet: View {
     @ViewBuilder private var footer: some View {
         if let problem = sync.problem {
             Text(problem).font(.footnote).foregroundStyle(.red)
+        } else if settings.playTags.isEmpty && isPrivate {
+            Text("Get your tags from Play in a regular tab first. You can still add without tags.")
+                .font(.footnote).foregroundStyle(.secondary)
         } else if settings.playTags.isEmpty && !sync.isFetching {
             Text("Tap \(Image(systemName: "arrow.clockwise")) to get your tags from Play.")
                 .font(.footnote).foregroundStyle(.secondary)
