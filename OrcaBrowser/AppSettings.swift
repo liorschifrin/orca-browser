@@ -20,6 +20,7 @@ final class AppSettings {
     private static let hideShortsKey = "hideShorts"
     private static let opensShortsAsVideosKey = "opensShortsAsVideos"
     private static let showsPlaybackBarKey = "showsPlaybackBar"
+    private static let playTagsKey = "playTags"
     private static let hidesOpenAppKey = "hidesOpenApp"
     private static let showsHeaderToolsKey = "showsHeaderTools"
     private static let slowsDownYouTubeKey = "slowsDownYouTube"
@@ -116,6 +117,12 @@ final class AppSettings {
     /// pages. On by default.
     var showsPlaybackBar: Bool {
         didSet { defaults.set(showsPlaybackBar, forKey: Self.showsPlaybackBarKey) }
+    }
+
+    /// The tags offered when adding a video to Play, kept in Orca because
+    /// Play's own list can't be read without a trip to Shortcuts.
+    var playTags: [String] {
+        didSet { defaults.set(playTags, forKey: Self.playTagsKey) }
     }
 
     /// Hides the "Open App" button in YouTube's top bar. On by default.
@@ -226,6 +233,7 @@ final class AppSettings {
         // anyone who already had it on.
         opensShortsAsVideos = defaults.object(forKey: Self.opensShortsAsVideosKey) as? Bool ?? hidesShorts
         showsPlaybackBar = defaults.object(forKey: Self.showsPlaybackBarKey) as? Bool ?? true
+        playTags = defaults.stringArray(forKey: Self.playTagsKey) ?? []
         hidesOpenApp = defaults.object(forKey: Self.hidesOpenAppKey) as? Bool ?? true
         showsHeaderTools = defaults.object(forKey: Self.showsHeaderToolsKey) as? Bool ?? true
         slowsDownYouTube = defaults.object(forKey: Self.slowsDownYouTubeKey) as? Bool ?? true

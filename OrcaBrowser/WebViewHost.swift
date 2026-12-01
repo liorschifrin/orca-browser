@@ -570,8 +570,10 @@ struct LinkPreview: View {
             ClipboardCache.shared.copy(currentURL)
             close(onDismiss)
         case .addToPlay:
-            AddToPlay.run(with: currentURL)
+            // The peek closes first; the tag picker opens over the page.
+            let url = currentURL
             close(onDismiss)
+            AddToPlay.chooseTags(for: url)
         }
     }
 }
