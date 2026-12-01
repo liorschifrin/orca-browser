@@ -265,9 +265,11 @@ enum YouTubeSpeedBumps {
         }
 
         // Usually one container holds the sections of videos, but some
-        // accounts get the sections without it.
+        // accounts get the sections without it. A mix's list stands in when
+        // neither is there, so the card still has a place.
         const related = document.querySelector(
-          '.related-items-container, ytm-item-section-renderer[section-identifier="related-items"]');
+          '.related-items-container, ytm-item-section-renderer[section-identifier="related-items"]')
+          || (isMix() ? document.querySelector("ytm-playlist-engagement-panel") : null);
         root.classList.toggle("orca-lock-related", isLocked(relatedKey));
         root.classList.toggle("orca-lock-mix", isLocked(relatedKey) && isMix());
         if (isLocked(relatedKey) && related) {
