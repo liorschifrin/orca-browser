@@ -18,8 +18,9 @@ enum AddToPlay {
     static let shortcutName = "Add Video from Dictionary"
     static let tagsShortcutName = "Get Play Tags"
 
-    /// The return address for "Get Play Tags"; Shortcuts adds the outcome.
+    /// The return addresses for the two shortcuts; Shortcuts adds the outcome.
     static let tagsCallbackHost = "play-tags"
+    static let addCallbackHost = "play-add"
 
     /// This app's scheme: its lowercased bundle ID (see AppInfo.plist). Test
     /// slots have their own bundle IDs, so Shortcuts returns to the app that
@@ -32,10 +33,7 @@ enum AddToPlay {
     /// when Orca leaves the screen, as the incognito window locks then.
     @MainActor
     static func chooseTags(for url: URL, isPrivate: Bool) {
-        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
-              var top = scene.windows.first(where: \.isKeyWindow)?.rootViewController
-        else { return }
-        while let presented = top.presentedViewController { top = presented }
+        guard let top = topViewController() else { return }
 
         weak var controller: UIViewController?
         // The sheet is as tall as its tags (up to the full screen), so the
@@ -47,7 +45,7 @@ enum AddToPlay {
             sync: PlayTagSync.shared,
             isPrivate: isPrivate,
             onAdd: { tags in
-                controller?.dismiss(animated: true) { run(with: url, tags: tags) }
+                controller?.dismiss(animated: true) { run(with: url, tags: tags, isPrivate: isPrivate) }
             },
             onCancel: { controller?.dismiss(animated: true) },
             onHeightChange: { height in
@@ -82,10 +80,55 @@ enum AddToPlay {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// The view controller on top of everything, a sheet included.
     @MainActor
-    static func run(with url: URL, tags: [String]) {
-        ClipboardCache.shared.copy(url)
-        open(shortcut: shortcutName, text: input(url: url, tags: tags), returningTo: returnAddress)
+    private static func topViewController() -> UIViewController? {
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+              var top = scene.windows.first(where: \.isKeyWindow)?.rootViewController
+        else { return nil }
+        while let presented = top.presentedViewController { top = presented }
+        return top
+    }
+
+    /// A private tab's address isn't copied: the clipboard and Orca's record
+    /// of it would outlive the incognito window. The shortcut gets it anyway.
+    @MainActor
+    static func run(with url: URL, tags: [String], isPrivate: Bool) {
+        if !isPrivate { ClipboardCache.shared.copy(url) }
+        open(
+            shortcut: shortcutName,
+            text: input(url: url, tags: tags),
+            returningTo: returnAddress + addCallbackHost,
+            withOutcome: true
+        ) { opened in
+            if !opened { showAddProblem("Couldn't open Shortcuts.") }
+        }
+    }
+
+    /// Handles the shortcuts' return addresses; false for any other address.
+    @MainActor
+    @discardableResult
+    static func handleCallback(_ url: URL) -> Bool {
+        if PlayTagSync.shared.handle(url) { return true }
+        guard url.scheme == scheme, url.host == addCallbackHost else { return false }
+        if let problem = addProblem(from: url) { showAddProblem(problem) }
+        return true
+    }
+
+    /// What went wrong adding the video, if anything (success and cancel are
+    /// silent).
+    static func addProblem(from url: URL) -> String? {
+        guard url.lastPathComponent == "error" else { return nil }
+        let message = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first { $0.name == "errorMessage" }?.value
+        return message ?? "\"\(shortcutName)\" didn't run. Check it exists in Shortcuts."
+    }
+
+    @MainActor
+    private static func showAddProblem(_ message: String) {
+        let alert = UIAlertController(title: "Couldn't Add to Play", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        topViewController()?.present(alert, animated: true)
     }
 
     /// Runs `name` through Shortcuts' x-callback-url, which comes back to

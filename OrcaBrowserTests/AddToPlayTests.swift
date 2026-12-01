@@ -47,4 +47,12 @@ struct AddToPlayTests {
         #expect(sync.problem != nil)
         #expect(!sync.isFetching)
     }
+
+    @Test func addErrorsAreReportedButSuccessAndCancelAreSilent() {
+        let base = AddToPlay.returnAddress + AddToPlay.addCallbackHost
+        #expect(AddToPlay.addProblem(from: URL(string: base + "/success")!) == nil)
+        #expect(AddToPlay.addProblem(from: URL(string: base + "/cancel")!) == nil)
+        #expect(AddToPlay.addProblem(from: URL(string: base + "/error?errorMessage=Not%20found")!) == "Not found")
+        #expect(AddToPlay.addProblem(from: URL(string: base + "/error")!)?.contains(AddToPlay.shortcutName) == true)
+    }
 }
