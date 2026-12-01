@@ -118,7 +118,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             tab?.pictureInPictureChanged(active: active)
         case PlaybackControl.messageName:
             guard let state = PlaybackControl.State(message: message.body) else { return }
-            tab?.playback = state
+            tab?.playbackReported(state)
         case YouTubeHeader.chaptersMessageName:
             tab?.isShowingChapters = true
         case InstagramLimits.messageName:

@@ -60,6 +60,13 @@ enum PlaybackControl {
         var playingQuality: String?
         /// The video's chapters, in order.
         var chapters: [Chapter] = []
+        /// The watch page's video ID, and the video the page has sponsor
+        /// segments for (nil until the app gives it some).
+        var videoID: String?
+        var sponsorsVideoID: String?
+        /// A sponsored segment is playing, and skipping it jumps this many
+        /// seconds ahead.
+        var sponsorSecondsLeft: Int?
 
         init() {}
 
@@ -77,6 +84,9 @@ enum PlaybackControl {
                 guard let start = entry["start"] as? Double, let title = entry["title"] as? String else { return nil }
                 return Chapter(start: start, title: title)
             }
+            videoID = body["videoId"] as? String
+            sponsorsVideoID = body["sponsorsFor"] as? String
+            sponsorSecondsLeft = (body["sponsorSecondsLeft"] as? Double).map { Int($0) }
         }
     }
 
@@ -89,6 +99,7 @@ enum PlaybackControl {
         case setQuality(String)
         case pictureInPicture
         case fullscreen
+        case skipSponsor
 
         var script: String {
             switch self {
@@ -100,6 +111,7 @@ enum PlaybackControl {
             case .setQuality(let quality): "window.__orcaPlayback?.setQuality(\"\(quality)\")"
             case .pictureInPicture: "window.__orcaPlayback?.pictureInPicture()"
             case .fullscreen: "window.__orcaPlayback?.fullscreen()"
+            case .skipSponsor: "window.__orcaPlayback?.skipSponsor()"
             }
         }
     }
@@ -237,6 +249,16 @@ enum PlaybackControl {
         } catch (e) { return { hasCaptions: false, captionsOn: false }; }
       };
 
+      // Sponsored segments ([start, end] in seconds) for one video, from
+      // the app (SponsorBlock).
+      let sponsors = { id: null, segments: [] };
+      // The segment playing now, unless it's about to end anyway.
+      const activeSponsor = video => {
+        if (!video || sponsors.id !== currentVideoId()) return null;
+        const time = video.currentTime;
+        return sponsors.segments.find(([start, end]) => start <= time && time < end - 0.5) || null;
+      };
+
       const report = () => {
         const video = isWatchPage() ? mainVideo() : null;
         if (video && !watched.has(video)) {
@@ -248,13 +270,18 @@ enum PlaybackControl {
           video.addEventListener('loadstart', reapply);
           video.addEventListener('loadedmetadata', reapply);
           for (const type of ['play', 'pause', 'ratechange']) video.addEventListener(type, report);
+          // Only needed for the skip button's countdown.
+          video.addEventListener('timeupdate', () => { if (sponsors.segments.length) report(); });
           try { ytPlayer()?.loadModule?.('captions'); } catch (e) {}
         }
+        const sponsor = activeSponsor(video);
         const state = video
           ? { available: true, paused: video.paused, rate: video.playbackRate, ...captionState(), ...qualityState(),
-              chapters: chapters() }
+              chapters: chapters(), videoId: currentVideoId(), sponsorsFor: sponsors.id,
+              sponsorSecondsLeft: sponsor ? Math.ceil(sponsor[1] - video.currentTime) : null }
           : { available: false, paused: true, rate: 1, hasCaptions: false, captionsOn: false,
-              qualities: [], quality: 'auto', playingQuality: null, chapters: [] };
+              qualities: [], quality: 'auto', playingQuality: null, chapters: [],
+              videoId: null, sponsorsFor: null, sponsorSecondsLeft: null };
         const text = JSON.stringify(state);
         if (text === lastReport) return;
         lastReport = text;
@@ -316,6 +343,12 @@ enum PlaybackControl {
           }
         }),
         fullscreen: () => withVideo(video => { video.webkitEnterFullscreen(); }),
+        setSponsorSegments: (id, segments) => { sponsors = { id, segments }; report(); },
+        // Looks again at tap time, so it never jumps by a stale amount.
+        skipSponsor: () => withVideo(video => {
+          const sponsor = activeSponsor(video);
+          if (sponsor) video.currentTime = sponsor[1];
+        }),
       };
 
       // The site changes pages without reloading, so check on a timer too.

@@ -699,6 +699,26 @@ final class Tab: Identifiable {
         ))
     }
 
+    @ObservationIgnored private var sponsorTask: Task<Void, Never>?
+    @ObservationIgnored private var sponsorTaskVideoID: String?
+
+    /// The page reported its video. A video the page has no sponsor segments
+    /// for yet (a new one, or the page reloaded) gets them from SponsorBlock.
+    func playbackReported(_ state: PlaybackControl.State) {
+        playback = state
+        guard AppSettings.shared.showsSponsorSkip, state.isAvailable, let id = state.videoID,
+              state.sponsorsVideoID != id, sponsorTaskVideoID != id else { return }
+        sponsorTask?.cancel()
+        sponsorTaskVideoID = id
+        sponsorTask = Task { [weak self] in
+            let segments = await SponsorBlock.segments(for: id)
+            guard !Task.isCancelled, let self else { return }
+            sponsorTaskVideoID = nil
+            guard playback.videoID == id else { return }
+            _ = try? await webView?.evaluateJavaScript(SponsorBlock.setScript(videoID: id, segments: segments))
+        }
+    }
+
     func send(_ command: PlaybackControl.Command) {
         webView?.callAsyncJavaScript("return " + command.script, arguments: [:], in: nil, in: .page) { _ in }
     }
@@ -755,6 +775,8 @@ final class Tab: Identifiable {
     func pageDidCommit() {
         hasCommittedPage = true
         playback = PlaybackControl.State()
+        sponsorTask?.cancel()
+        sponsorTaskVideoID = nil
         snapshotsStarted += 1
         scrollSnapshotTask?.cancel()
         loadError = nil
