@@ -711,10 +711,17 @@ final class Tab: Identifiable {
         sponsorTask?.cancel()
         sponsorTaskVideoID = id
         sponsorTask = Task { [weak self, isIncognito] in
-            let segments = await SponsorBlock.segments(for: id, remembers: !isIncognito)
+            // A failed lookup is tried a few more times while the video
+            // stays (and again on a later report after that).
+            var segments: [SponsorBlock.Segment]?
+            for delay in [0, 5, 20, 60] {
+                if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                guard !Task.isCancelled, self?.playback.videoID == id else { break }
+                segments = await SponsorBlock.segments(for: id, remembers: !isIncognito)
+                if segments != nil { break }
+            }
             guard !Task.isCancelled, let self else { return }
             sponsorTaskVideoID = nil
-            // A failed lookup is tried again on the page's next report.
             guard let segments, AppSettings.shared.showsSponsorSkip, playback.videoID == id else { return }
             _ = try? await webView?.evaluateJavaScript(SponsorBlock.setScript(videoID: id, segments: segments))
         }

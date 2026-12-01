@@ -261,11 +261,11 @@ enum PlaybackControl {
       };
       const isShowingAd = () => !!ytPlayer()?.classList?.contains('ad-showing');
       // The segment playing now, unless it's about to end anyway. Never
-      // during an ad, or for a video the player hasn't switched to yet.
+      // during an ad, or unless the player says it has that video loaded
+      // (the address changes first, while the last video still plays).
       const activeSponsor = video => {
         if (!video || sponsors.id !== currentVideoId() || isShowingAd()) return null;
-        const loaded = loadedVideoId();
-        if (loaded && loaded !== sponsors.id) return null;
+        if (loadedVideoId() !== sponsors.id) return null;
         const time = video.currentTime;
         return sponsors.segments.find(([start, end]) => start <= time && time < end - 0.5) || null;
       };

@@ -40,7 +40,7 @@ struct SponsorBlockTests {
     }
 
     /// A watch page whose video is at `time` seconds.
-    private func page(time: Double, player: String = "null") -> JSContext {
+    private func page(time: Double, player: String = "{ getVideoData: () => ({ video_id: 'abc' }) }") -> JSContext {
         let context = JSContext()!
         context.evaluateScript("""
         var window = this;
