@@ -62,6 +62,12 @@ struct BrowserView: View {
         let store = BrowserStore()
         _store = State(initialValue: store)
         _isSearching = State(initialValue: false)
+        #if DEBUG
+        // Simulator screenshots: `-debugSearchText "…"` opens search already typed into.
+        if UserDefaults.standard.string(forKey: "debugSearchText") != nil {
+            _isSearching = State(initialValue: true)
+        }
+        #endif
         _searchIsIncognito = State(initialValue: store.selectedTab?.isIncognito ?? false)
     }
 
@@ -220,9 +226,15 @@ struct BrowserView: View {
         .onChange(of: isSearching, initial: true) {
             InteractionBudget.shared.isSearching = isSearching
             ClipboardOverlay.shared.isSuppressed = isSearching
+            store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing)
         }
-        .onChange(of: isSwitching) { InteractionBudget.shared.isSwitching = isSwitching }
+        .onChange(of: isSwitching) {
+            InteractionBudget.shared.isSwitching = isSwitching
+            store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing)
+        }
+        .onChange(of: tabsOnScreen) { store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing) }
         .onChange(of: scenePhase) {
+            store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing)
             // The switch can be decided while the app is still coming forward
             // from the picture in picture window; slide once it's on screen.
             startSlideIfVisible()
@@ -236,6 +248,8 @@ struct BrowserView: View {
                 // Opening the app with this tab's video in picture in picture
                 // brings the video back into the page.
                 store.selectedTab?.exitPictureInPicture()
+                // Its page may have been closed to free memory while away.
+                store.selectedTab?.reloadAfterCrashIfVisible()
                 ClipboardCache.shared.refresh()
                 Translation.forgetChromeAvailability()
             } else {
@@ -261,6 +275,12 @@ struct BrowserView: View {
         }
         .onChange(of: settings.opensShortsAsVideos) {
             store.applyOpensShortsAsVideosSetting(settings.opensShortsAsVideos)
+        }
+        .onChange(of: settings.speedBumpsInPage) {
+            store.applySpeedBumpSettings(settings.speedBumpsInPage)
+        }
+        .onChange(of: InstagramLimits.pageSettings(settings, budget: ReelBudget.shared)) { _, new in
+            store.applyInstagramSettings(new)
         }
         .onChange(of: settings.blockRedditPrompt) {
             store.applyRedditPromptSetting(settings.blockRedditPrompt)
@@ -396,6 +416,12 @@ struct BrowserView: View {
     }
 
     /// An Incognito tab or an Incognito search is what's on screen.
+    /// The app is open and search isn't covering the pages.
+    /// The current tab and a held link's preview over it.
+    private var tabsOnScreen: [Tab.ID?] { [store.selectedTabID, store.selectedTab?.peek?.tab.id] }
+
+    private var pagesAreShowing: Bool { scenePhase == .active && !isSearching && !isSwitching }
+
     private var isShowingPrivately: Bool {
         isSearching ? searchIsIncognito : store.selectedTab?.isIncognito == true
     }
@@ -453,7 +479,10 @@ struct BrowserView: View {
                         guard tab.id == store.selectedTabID else { return }
                         tab.openPeek(url)
                     },
-                    onVisible: tab.finishRestoringIfVisible
+                    onVisible: {
+                        tab.finishRestoringIfVisible()
+                        tab.reloadAfterCrashIfVisible()
+                    }
                 )
                 // Sit between the status bar and the floating bar (and the
                 // playback bar above it), so nothing on the page (header
@@ -493,7 +522,7 @@ struct BrowserView: View {
                     StartView()
                         .padding(.bottom, barHeight)
                 } else if let error = tab.loadError {
-                    ErrorView(error: error, retry: tab.reload)
+                    ErrorView(error: error, retry: tab.retryFailedLoad)
                         .padding(.bottom, barHeight)
                 }
 
@@ -646,8 +675,11 @@ struct BrowserView: View {
             TextField("", text: $dialogText)
             Button("Cancel", role: .cancel) { dialogTab?.answerDialog(.cancel) }
             Button("OK") { dialogTab?.answerDialog(.ok(text: dialogText)) }
+        case .openApp:
+            Button("Cancel", role: .cancel) { dialogTab?.answerDialog(.cancel) }
+            Button("Open") { dialogTab?.answerDialog(.ok(text: nil)) }
         }
-        if let site = dialog.site {
+        if dialog.isFromPage, let site = dialog.site {
             Button("Block Dialogs from This Site", role: .destructive) {
                 if let rules = dialogTab?.privateRules {
                     rules.setAllowsDialogs(false, on: site)
