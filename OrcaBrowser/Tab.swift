@@ -642,6 +642,8 @@ final class Tab: Identifiable {
         answerDialog(.cancel)
         restoreLoadTask?.cancel()
         metadataTask?.cancel()
+        sponsorTask?.cancel()
+        sponsorTaskVideoID = nil
         snapshotsStarted += 1
         scrollSnapshotTask?.cancel()
         controller?.detach()

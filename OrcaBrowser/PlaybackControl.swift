@@ -264,7 +264,7 @@ enum PlaybackControl {
       // during an ad, or unless the player says it has that video loaded
       // (the address changes first, while the last video still plays).
       const activeSponsor = video => {
-        if (!video || sponsors.id !== currentVideoId() || isShowingAd()) return null;
+        if (!video || !isWatchPage() || sponsors.id !== currentVideoId() || isShowingAd()) return null;
         if (loadedVideoId() !== sponsors.id) return null;
         const time = video.currentTime;
         return sponsors.segments.find(([start, end]) => start <= time && time < end - 0.5) || null;
