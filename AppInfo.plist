@@ -36,7 +36,7 @@
 	<key>OrcaBuildNotes</key>
 	<string>$(ORCA_BUILD_NOTES)</string>
 	<!-- Registers the bundle ID (lowercased) as a URL scheme, so Shortcuts can
-	     hand control back after "Add Video to Play" finishes. Each test slot
+	     hand control back after the Play shortcuts finish. Each test slot
 	     has its own bundle ID, so it gets its own scheme and Shortcuts returns
 	     to the app that ran it rather than whichever app iOS picks. -->
 	<key>CFBundleURLTypes</key>

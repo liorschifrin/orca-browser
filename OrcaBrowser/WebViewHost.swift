@@ -332,7 +332,7 @@ enum PeekAction {
         case .newTab: "Open a New Tab"
         case .backgroundTab: "Open in Background Tab"
         case .copyLink: "Copy Link"
-        case .addToPlay: AddToPlay.shortcutName
+        case .addToPlay: "Add Video to Play"
         }
     }
 
@@ -570,8 +570,10 @@ struct LinkPreview: View {
             ClipboardCache.shared.copy(currentURL)
             close(onDismiss)
         case .addToPlay:
-            AddToPlay.run(with: currentURL)
+            // The peek closes first; the tag picker opens over the page.
+            let url = currentURL
             close(onDismiss)
+            AddToPlay.chooseTags(for: url, isPrivate: previewTab.isIncognito)
         }
     }
 }
