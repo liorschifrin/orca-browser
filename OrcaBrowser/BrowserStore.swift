@@ -362,12 +362,14 @@ final class BrowserStore {
         }
     }
 
-    /// Tells every live page whether it's on screen: the app is open, search
+    /// Tells every tab whether its page is on screen: the app is open, search
     /// isn't covering the pages, and it's the current tab, or the current
     /// tab's held-link preview.
     func updatePagesOnScreen(pagesAreShowing: Bool) {
         let showing = Set([selectedTabID, selectedTab?.peek?.tab.id].compactMap { $0 })
-        for tab in liveTabs {
+        // Every tab, loaded or not: a tab remembers it, and tells its page
+        // once one loads.
+        for tab in allTabs.flatMap({ [$0] + ($0.peek.map { [$0.tab] } ?? []) }) {
             tab.setOnScreen(pagesAreShowing && showing.contains(tab.id))
         }
     }
@@ -376,6 +378,13 @@ final class BrowserStore {
     func applySpeedBumpSettings(_ settings: YouTubeSpeedBumps.Settings?) {
         for tab in liveTabs {
             tab.setSpeedBumps(settings)
+        }
+    }
+
+    /// Applies the Instagram settings and reel count the same way.
+    func applyInstagramSettings(_ settings: InstagramLimits.PageSettings?) {
+        for tab in liveTabs {
+            tab.setInstagram(settings)
         }
     }
 
