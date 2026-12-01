@@ -20,6 +20,8 @@ final class AppSettings {
     private static let hideShortsKey = "hideShorts"
     private static let opensShortsAsVideosKey = "opensShortsAsVideos"
     private static let showsPlaybackBarKey = "showsPlaybackBar"
+    private static let playTagsKey = "playTags"
+    private static let hasFetchedPlayTagsKey = "hasFetchedPlayTags"
     private static let hidesOpenAppKey = "hidesOpenApp"
     private static let showsSponsorSkipKey = "showsSponsorSkip"
     private static let showsHeaderToolsKey = "showsHeaderTools"
@@ -123,6 +125,18 @@ final class AppSettings {
     /// SponsorBlock's list. On by default.
     var showsSponsorSkip: Bool {
         didSet { defaults.set(showsSponsorSkip, forKey: Self.showsSponsorSkipKey) }
+    }
+
+    /// The tags offered when adding a video to Play: the last list fetched
+    /// from Play by the "Get Play Tags" shortcut.
+    var playTags: [String] {
+        didSet { defaults.set(playTags, forKey: Self.playTagsKey) }
+    }
+
+    /// Play has answered at least once, even with no tags, so opening the
+    /// picker doesn't fetch again; the refresh arrow still does.
+    var hasFetchedPlayTags: Bool {
+        didSet { defaults.set(hasFetchedPlayTags, forKey: Self.hasFetchedPlayTagsKey) }
     }
 
     /// Hides the "Open App" button in YouTube's top bar. On by default.
@@ -233,6 +247,9 @@ final class AppSettings {
         // anyone who already had it on.
         opensShortsAsVideos = defaults.object(forKey: Self.opensShortsAsVideosKey) as? Bool ?? hidesShorts
         showsPlaybackBar = defaults.object(forKey: Self.showsPlaybackBarKey) as? Bool ?? true
+        let playTags = defaults.stringArray(forKey: Self.playTagsKey) ?? []
+        self.playTags = playTags
+        hasFetchedPlayTags = defaults.bool(forKey: Self.hasFetchedPlayTagsKey) || !playTags.isEmpty
         hidesOpenApp = defaults.object(forKey: Self.hidesOpenAppKey) as? Bool ?? true
         showsSponsorSkip = defaults.object(forKey: Self.showsSponsorSkipKey) as? Bool ?? true
         showsHeaderTools = defaults.object(forKey: Self.showsHeaderToolsKey) as? Bool ?? true
