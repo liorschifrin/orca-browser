@@ -56,6 +56,7 @@ enum YouTubeSpeedBumps {
       style.textContent = `
         html.orca-lock-home ytm-browse,
         html.orca-lock-related .related-items-container,
+        html.orca-lock-related ytm-item-section-renderer[section-identifier="related-items"],
         html.orca-lock-mix ytm-playlist-engagement-panel,
         html.orca-lock-mix ytm-engagement-panel-section-list-renderer.engagement-panel-playlist { display: none !important; }
         .orca-bump {
@@ -263,7 +264,10 @@ enum YouTubeSpeedBumps {
           remove("orca-bump-player");
         }
 
-        const related = document.querySelector(".related-items-container");
+        // Usually one container holds the sections of videos, but some
+        // accounts get the sections without it.
+        const related = document.querySelector(
+          '.related-items-container, ytm-item-section-renderer[section-identifier="related-items"]');
         root.classList.toggle("orca-lock-related", isLocked(relatedKey));
         root.classList.toggle("orca-lock-mix", isLocked(relatedKey) && isMix());
         if (isLocked(relatedKey) && related) {
