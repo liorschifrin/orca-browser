@@ -332,7 +332,7 @@ enum PeekAction {
         case .newTab: "Open a New Tab"
         case .backgroundTab: "Open in Background Tab"
         case .copyLink: "Copy Link"
-        case .addToPlay: AddToPlay.shortcutName
+        case .addToPlay: "Add Video to Play"
         }
     }
 

@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// Adds a YouTube video to Play. Orca asks which tags to use, then runs the
-/// "Add Video to Play" shortcut with the address and tags. iOS briefly
+/// "Add Video from Dictionary" shortcut with the address and tags. iOS briefly
 /// switches to the Shortcuts app to run it, then Shortcuts hands control back
 /// through the app's orcabrowser:// address.
 ///
@@ -10,12 +10,12 @@ import UIKit
 /// outputs the tag names (a list, or one per line). Orca keeps the last list
 /// and fetches it again on request.
 ///
-/// "Add Video to Play" receives text holding a dictionary:
+/// "Add Video from Dictionary" receives text holding a dictionary:
 /// `{"url": "https://…", "tags": ["Cooking", "Later"]}`. It reads it with
 /// "Get Dictionary from Input", then passes `url` and `tags` to Play.
 enum AddToPlay {
     /// Must match the shortcuts' names in the Shortcuts app exactly.
-    static let shortcutName = "Add Video to Play"
+    static let shortcutName = "Add Video from Dictionary"
     static let tagsShortcutName = "Get Play Tags"
 
     /// The return address for "Get Play Tags"; Shortcuts adds the outcome.
