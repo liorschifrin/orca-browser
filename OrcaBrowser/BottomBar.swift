@@ -178,10 +178,15 @@ private struct CopyURLButton: View {
 
 /// Copies the address, then runs the "Add Video to Play" shortcut with it.
 /// Only shown on YouTube. iOS briefly switches to the Shortcuts app to run it,
-/// then Shortcuts hands control back through the app's orcabrowser:// address.
+/// then Shortcuts hands control back through the app's own URL scheme.
 enum AddToPlay {
     /// Must match the shortcut's name in the Shortcuts app exactly.
     static let shortcutName = "Add Video to Play"
+
+    /// This app's scheme: its lowercased bundle ID (see AppInfo.plist). Test
+    /// slots have their own bundle IDs, so Shortcuts returns to the app that
+    /// ran it; without one, fall back to the regular app.
+    static let returnAddress = "\((Bundle.main.bundleIdentifier ?? "com.liorschifrin.OrcaBrowser").lowercased())://"
 
     @MainActor
     static func run(with url: URL) {
@@ -196,9 +201,9 @@ enum AddToPlay {
             URLQueryItem(name: "input", value: "text"),
             URLQueryItem(name: "text", value: url.absoluteString),
             // Shortcuts returns here when done (or cancelled).
-            URLQueryItem(name: "x-success", value: "orcabrowser://"),
-            URLQueryItem(name: "x-cancel", value: "orcabrowser://"),
-            URLQueryItem(name: "x-error", value: "orcabrowser://"),
+            URLQueryItem(name: "x-success", value: returnAddress),
+            URLQueryItem(name: "x-cancel", value: returnAddress),
+            URLQueryItem(name: "x-error", value: returnAddress),
         ]
         if let shortcutURL = components.url {
             UIApplication.shared.open(shortcutURL)
