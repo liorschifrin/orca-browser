@@ -24,8 +24,11 @@ struct SponsorBlockTests {
            {"category":"sponsor","actionType":"skip","segment":[5]}]}]
         """.utf8)
         #expect(SponsorBlock.segments(in: data, for: "abc") == [.init(start: 60, end: 90), .init(start: 300, end: 325.5)])
-        #expect(SponsorBlock.segments(in: data, for: "missing").isEmpty)
-        #expect(SponsorBlock.segments(in: Data("Not Found".utf8), for: "abc").isEmpty)
+        #expect(SponsorBlock.segments(in: data, for: "missing") == [])
+        // Not SponsorBlock's list: a failed lookup, not "no sponsors".
+        #expect(SponsorBlock.segments(in: Data("Not Found".utf8), for: "abc") == nil)
+        #expect(SponsorBlock.isVideoID("XvT8FxRMUvo"))
+        #expect(!SponsorBlock.isVideoID("x');alert(1)//"))
     }
 
     @Test func handsSegmentsToThePage() {
@@ -37,7 +40,7 @@ struct SponsorBlockTests {
     }
 
     /// A watch page whose video is at `time` seconds.
-    private func page(time: Double) -> JSContext {
+    private func page(time: Double, player: String = "null") -> JSContext {
         let context = JSContext()!
         context.evaluateScript("""
         var window = this;
@@ -50,7 +53,7 @@ struct SponsorBlockTests {
         };
         var video = { currentTime: \(time), duration: 600, paused: false, playbackRate: 1, addEventListener() {} };
         var document = { querySelector: s => s.includes('video') ? video : null, querySelectorAll: () => [],
-                         getElementById: () => null };
+                         getElementById: () => (\(player)) };
         var setInterval = () => 0;
         var setTimeout = () => 0;
         """)
@@ -77,6 +80,26 @@ struct SponsorBlockTests {
         context.evaluateScript("__orcaPlayback.skipSponsor()")
         #expect(context.evaluateScript("video.currentTime")?.toDouble() == 89.5)
         #expect(lastReport(context)?.sponsorSecondsLeft == nil)
+    }
+
+    @Test func noButtonDuringAnAdOrBeforeThePlayerSwitches() {
+        let context = page(time: 64, player: """
+        { classList: { contains: c => window.ad && c === 'ad-showing' }, getVideoData: () => ({ video_id: window.loaded }) }
+        """)
+        context.evaluateScript("window.loaded = 'abc'; __orcaPlayback.setSponsorSegments('abc', [[60, 90]])")
+        #expect(lastReport(context)?.sponsorSecondsLeft == 26)
+        context.evaluateScript("window.ad = true; __orcaPlayback.setSponsorSegments('abc', [[60, 90]])")
+        #expect(lastReport(context)?.sponsorSecondsLeft == nil)
+        // The address moved on to "abc", but the player still plays the last video.
+        context.evaluateScript("window.ad = false; window.loaded = 'old'; __orcaPlayback.setSponsorSegments('abc', [[60, 90]])")
+        #expect(lastReport(context)?.sponsorSecondsLeft == nil)
+        context.evaluateScript("__orcaPlayback.skipSponsor()")
+        #expect(context.evaluateScript("video.currentTime")?.toDouble() == 64)
+    }
+
+    @Test func ignoresImpossibleCountdowns() {
+        let state = PlaybackControl.State(message: ["available": true, "sponsorSecondsLeft": 1e300])
+        #expect(state?.sponsorSecondsLeft == nil)
     }
 
     @Test func noButtonOutsideSegmentsOrForAnotherVideo() {

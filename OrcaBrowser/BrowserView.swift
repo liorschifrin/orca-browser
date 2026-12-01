@@ -264,6 +264,7 @@ struct BrowserView: View {
         .onChange(of: store.slide) { startSlideIfVisible() }
         .onChange(of: settings.hidesOpenApp) { store.applyYouTubeSettings(settings) }
         .onChange(of: settings.showsHeaderTools) { store.applyYouTubeSettings(settings) }
+        .onChange(of: settings.showsSponsorSkip) { store.applySponsorSetting() }
         .sheet(isPresented: Binding(
             get: { store.selectedTab?.isShowingChapters ?? false },
             set: { store.selectedTab?.isShowingChapters = $0 }

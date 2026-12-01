@@ -86,7 +86,9 @@ enum PlaybackControl {
             }
             videoID = body["videoId"] as? String
             sponsorsVideoID = body["sponsorsFor"] as? String
-            sponsorSecondsLeft = (body["sponsorSecondsLeft"] as? Double).map { Int($0) }
+            // A day at most: anything else is a bad report, not a countdown.
+            sponsorSecondsLeft = (body["sponsorSecondsLeft"] as? Double)
+                .flatMap { $0.isFinite && $0 >= 1 && $0 <= 86_400 ? Int($0) : nil }
         }
     }
 
@@ -252,9 +254,18 @@ enum PlaybackControl {
       // Sponsored segments ([start, end] in seconds) for one video, from
       // the app (SponsorBlock).
       let sponsors = { id: null, segments: [] };
-      // The segment playing now, unless it's about to end anyway.
+      // The video the player has loaded, which lags the address while
+      // the next video loads.
+      const loadedVideoId = () => {
+        try { return ytPlayer()?.getVideoData?.()?.video_id || null; } catch (e) { return null; }
+      };
+      const isShowingAd = () => !!ytPlayer()?.classList?.contains('ad-showing');
+      // The segment playing now, unless it's about to end anyway. Never
+      // during an ad, or for a video the player hasn't switched to yet.
       const activeSponsor = video => {
-        if (!video || sponsors.id !== currentVideoId()) return null;
+        if (!video || sponsors.id !== currentVideoId() || isShowingAd()) return null;
+        const loaded = loadedVideoId();
+        if (loaded && loaded !== sponsors.id) return null;
         const time = video.currentTime;
         return sponsors.segments.find(([start, end]) => start <= time && time < end - 0.5) || null;
       };

@@ -117,7 +117,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             guard let body = message.body as? [String: Any], let active = body["active"] as? Bool else { return }
             tab?.pictureInPictureChanged(active: active)
         case PlaybackControl.messageName:
-            guard let state = PlaybackControl.State(message: message.body) else { return }
+            guard message.frameInfo.isMainFrame, let state = PlaybackControl.State(message: message.body) else { return }
             tab?.playbackReported(state)
         case YouTubeHeader.chaptersMessageName:
             tab?.isShowingChapters = true

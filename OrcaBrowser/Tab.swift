@@ -707,16 +707,25 @@ final class Tab: Identifiable {
     func playbackReported(_ state: PlaybackControl.State) {
         playback = state
         guard AppSettings.shared.showsSponsorSkip, state.isAvailable, let id = state.videoID,
-              state.sponsorsVideoID != id, sponsorTaskVideoID != id else { return }
+              SponsorBlock.isVideoID(id), state.sponsorsVideoID != id, sponsorTaskVideoID != id else { return }
         sponsorTask?.cancel()
         sponsorTaskVideoID = id
-        sponsorTask = Task { [weak self] in
-            let segments = await SponsorBlock.segments(for: id)
+        sponsorTask = Task { [weak self, isIncognito] in
+            let segments = await SponsorBlock.segments(for: id, remembers: !isIncognito)
             guard !Task.isCancelled, let self else { return }
             sponsorTaskVideoID = nil
-            guard playback.videoID == id else { return }
+            // A failed lookup is tried again on the page's next report.
+            guard let segments, AppSettings.shared.showsSponsorSkip, playback.videoID == id else { return }
             _ = try? await webView?.evaluateJavaScript(SponsorBlock.setScript(videoID: id, segments: segments))
         }
+    }
+
+    /// The skip sponsors switch changed. Turning it on looks up the video
+    /// already playing (the page won't report again until something changes).
+    func sponsorSettingChanged() {
+        sponsorTask?.cancel()
+        sponsorTaskVideoID = nil
+        if AppSettings.shared.showsSponsorSkip { playbackReported(playback) }
     }
 
     func send(_ command: PlaybackControl.Command) {

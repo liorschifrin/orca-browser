@@ -35,9 +35,16 @@ enum SponsorBlock {
         return components?.url
     }
 
+    /// A YouTube video ID, as the address carries it.
+    static func isVideoID(_ text: String) -> Bool {
+        (6...20).contains(text.count)
+            && text.allSatisfy { ($0.isASCII && ($0.isLetter || $0.isNumber)) || $0 == "-" || $0 == "_" }
+    }
+
     /// The skippable sponsor segments for `videoID` in SponsorBlock's answer,
-    /// in order. Other videos sharing the hash prefix are ignored.
-    static func segments(in data: Data, for videoID: String) -> [Segment] {
+    /// in order; nil if the answer isn't SponsorBlock's list. Other videos
+    /// sharing the hash prefix are ignored.
+    static func segments(in data: Data, for videoID: String) -> [Segment]? {
         struct Video: Decodable {
             struct Entry: Decodable {
                 let category: String?
@@ -47,12 +54,13 @@ enum SponsorBlock {
             let videoID: String
             let segments: [Entry]
         }
-        guard let videos = try? JSONDecoder().decode([Video].self, from: data),
-              let video = videos.first(where: { $0.videoID == videoID }) else { return [] }
+        guard let videos = try? JSONDecoder().decode([Video].self, from: data) else { return nil }
+        guard let video = videos.first(where: { $0.videoID == videoID }) else { return [] }
         return video.segments
             .filter { ($0.category ?? "sponsor") == "sponsor" && ($0.actionType ?? "skip") == "skip" }
             .compactMap { entry in
-                guard entry.segment.count == 2, entry.segment[1] > entry.segment[0] else { return nil }
+                guard entry.segment.count == 2, entry.segment.allSatisfy(\.isFinite),
+                      entry.segment[0] >= 0, entry.segment[1] > entry.segment[0] else { return nil }
                 return Segment(start: entry.segment[0], end: entry.segment[1])
             }
             .sorted { $0.start < $1.start }
@@ -68,23 +76,23 @@ enum SponsorBlock {
         return URLSession(configuration: configuration)
     }()
 
-    /// The video's segments; none when SponsorBlock has none or can't be
-    /// reached. Answers are kept for the app's run (failures aren't, so a
-    /// later look tries again).
+    /// The video's segments (empty when it has none), or nil when
+    /// SponsorBlock can't be reached or answers with an error, so a later
+    /// look tries again. Answers are kept for the app's run, except those
+    /// for private tabs (`remembers` false).
     @MainActor
-    static func segments(for videoID: String) async -> [Segment] {
+    static func segments(for videoID: String, remembers: Bool) async -> [Segment]? {
         if let cached = cache[videoID] { return cached }
-        guard let url = url(for: videoID) else { return [] }
-        do {
-            let (data, response) = try await session.data(from: url)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            // 404 means no video in the group has any segments.
-            guard status == 200 || status == 404 else { return [] }
-            let segments = status == 200 ? self.segments(in: data, for: videoID) : []
-            cache[videoID] = segments
-            return segments
-        } catch {
-            return []
+        guard let url = url(for: videoID) else { return nil }
+        guard let (data, response) = try? await session.data(from: url) else { return nil }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let segments: [Segment]? = switch status {
+        case 200: self.segments(in: data, for: videoID)
+        // No video in the group has any segments.
+        case 404: []
+        default: nil
         }
+        if remembers, let segments { cache[videoID] = segments }
+        return segments
     }
 }
