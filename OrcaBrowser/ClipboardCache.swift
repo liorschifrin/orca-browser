@@ -13,9 +13,13 @@ import UniformTypeIdentifiers
 ///   so the clipboard chip is ready the instant search opens.
 ///   Rereading text that was already read, or copied by us, proves nothing: iOS
 ///   doesn't ask again for text it has already let us read.
-/// - `needsPermission`: a read was refused, or took long enough that a prompt
-///   was most likely shown. Reads wait until search opens, and the search
-///   panel offers a way to Settings until tapped or a quick read proves it's on.
+/// - `needsPermission`: the Allow Paste prompt was shown during a read (the
+///   prompt makes the app resign active). Reads wait until search opens, and
+///   the search panel offers a way to Settings until tapped or a quick read
+///   proves it's on. A slow read alone proves nothing:
+///   reads are slow at launch and on Universal Clipboard too, and refused
+///   without a prompt just after launch. A stray prompt is better than
+///   offering Settings when pasting is already allowed.
 /// - `unknown`: nothing learned yet. Reads wait until search opens.
 ///
 /// Whatever a read finds is also remembered in `ClipboardHistory`. Pictures
@@ -72,9 +76,14 @@ final class ClipboardCache {
     @ObservationIgnored private var lastReadChangeCount =
         UserDefaults.standard.object(forKey: ClipboardCache.lastReadCountKey) as? Int ?? -1
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    /// Counts the times the app resigned active, so a read can tell whether
+    /// the Allow Paste prompt came up while it waited.
+    @ObservationIgnored private var resignCount = 0
+    @ObservationIgnored private var resignObserver: NSObjectProtocol?
 
-    // The number restarts from `unknown`: earlier builds could wrongly save `allowed`.
-    private static let accessKey = "clipboardAccess3"
+    // The number restarts from `unknown`: earlier builds could wrongly save
+    // `allowed`, and later ones `needsPermission` after a slow read at launch.
+    private static let accessKey = "clipboardAccess4"
     private static let ownCountKey = "clipboardOwnChangeCount"
     private static let ownTextKey = "clipboardOwnCopiedText"
     private static let privateCountKey = "clipboardPrivateChangeCount"
@@ -82,7 +91,13 @@ final class ClipboardCache {
     /// A read slower than this was probably waiting on the Allow Paste prompt.
     private static let promptThreshold = 0.3
 
-    private init() {}
+    private init() {
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.resignCount += 1 }
+        }
+    }
 
     /// Forgets what was on the clipboard, for when it has just been emptied.
     func clear() {
@@ -194,11 +209,15 @@ final class ClipboardCache {
                 guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
                 // Incognito can start or end while the read is in flight.
                 let wasPrivate = isPrivate
+                let resignsBefore = resignCount
                 let snapshot = await Self.read(readsImage: access == .allowed)
                 // Cleared meanwhile (Incognito closed): what was read may be
                 // private, so neither show it nor remember it.
                 guard !Task.isCancelled else { return }
-                if snapshot.hasText, snapshot.text == nil || snapshot.duration > Self.promptThreshold {
+                // Leaving the app also resigns active, but then the read isn't
+                // left waiting on anyone, so it must have been refused or slow too.
+                if snapshot.hasText, resignCount != resignsBefore,
+                   snapshot.text == nil || snapshot.duration > Self.promptThreshold {
                     wasPrompted = true
                 }
                 if snapshot.before == snapshot.after {
@@ -230,9 +249,11 @@ final class ClipboardCache {
                 }
             }
             // The clipboard has text but every read came back empty: refused.
+            // Settings only helps when that was the prompt; reads are also
+            // refused without one (just after launch or a new install).
             if let deniedCount {
                 deniedChangeCount = deniedCount
-                setAccess(.needsPermission)
+                if wasPrompted { setAccess(.needsPermission) }
             }
         }
     }
@@ -282,10 +303,10 @@ final class ClipboardCache {
         // A successful read supports the current allowed state even if it was
         // slow (for example, Universal Clipboard). Only failed reads revoke it.
         guard access != .allowed else { return }
-        // Without an allowed state yet, stay cautious about possible prompts.
-        if afterPrompt || snapshot.duration > Self.promptThreshold {
+        if afterPrompt {
             setAccess(.needsPermission)
-        } else if isNew, snapshot.after != ownChangeCount, snapshot.text != ownCopiedText {
+        } else if isNew, snapshot.duration <= Self.promptThreshold,
+                  snapshot.after != ownChangeCount, snapshot.text != ownCopiedText {
             setAccess(.allowed)
         }
     }

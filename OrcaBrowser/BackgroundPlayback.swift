@@ -68,29 +68,21 @@ enum BackgroundPlayback {
         window.addEventListener(type, swallow, true);
       }
 
-      // Leaving the fullscreen player pauses the video, and so does returning
-      // from picture in picture. Playing carries on if the pause and the end
-      // of fullscreen happen together, or the pause comes just after you tap
-      // "return to app" in the picture in picture window (the app tells the
-      // page, below). A pause you chose yourself stays paused.
-      const exit = { endedAt: 0, pausedAt: 0, restoredAt: 0, pausedVideo: null };
+      // Returning from picture in picture pauses the video. Playing carries on
+      // if the pause comes just after you tap "return to app" in the picture
+      // in picture window (the app tells the page, below). A pause you chose
+      // yourself stays paused. Leaving the fullscreen player still pauses.
+      const exit = { pausedAt: 0, restoredAt: 0, pausedVideo: null };
       const resume = element => {
         for (const delay of [50, 250, 600, 1200]) {
           setTimeout(() => { if (element.paused && !element.ended) element.play().catch(() => {}); }, delay);
         }
       };
       const resumeIfPausedByLeaving = element => {
-        const now = Date.now();
-        const afterRestore = now - exit.restoredAt < 3000;
-        const withFullscreenEnd = exit.endedAt && exit.pausedAt && Math.abs(exit.endedAt - exit.pausedAt) <= 700;
-        if (!afterRestore && !withFullscreenEnd) return;
-        exit.endedAt = exit.pausedAt = 0;
+        if (Date.now() - exit.restoredAt >= 3000) return;
+        exit.pausedAt = 0;
         resume(element);
       };
-      window.addEventListener('webkitendfullscreen', event => {
-        exit.endedAt = Date.now();
-        resumeIfPausedByLeaving(event.target);
-      }, true);
       window.addEventListener('pause', event => {
         if (!(event.target instanceof HTMLVideoElement)) return;
         exit.pausedAt = Date.now();
