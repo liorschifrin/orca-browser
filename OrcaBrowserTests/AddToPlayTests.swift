@@ -26,6 +26,7 @@ struct AddToPlayTests {
         defaults.removePersistentDomain(forName: "AddToPlayTests")
         let settings = AppSettings(defaults: defaults)
         let sync = PlayTagSync.shared
+        #expect(!settings.hasFetchedPlayTags)
 
         #expect(!sync.handle(URL(string: AddToPlay.returnAddress)!, settings: settings))
         #expect(!sync.handle(URL(string: "otherapp://play-tags/success?result=Nope")!, settings: settings))
@@ -44,6 +45,9 @@ struct AddToPlayTests {
         // Play now has no tags: the old ones go too.
         sync.handle(URL(string: AddToPlay.returnAddress + "play-tags/success")!, settings: settings)
         #expect(settings.playTags.isEmpty)
+        // Remembered, so opening the picker won't keep leaving for Shortcuts.
+        #expect(settings.hasFetchedPlayTags)
+        #expect(AppSettings(defaults: defaults).hasFetchedPlayTags)
         #expect(sync.problem != nil)
         #expect(!sync.isFetching)
     }

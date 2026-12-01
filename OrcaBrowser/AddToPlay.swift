@@ -224,6 +224,7 @@ final class PlayTagSync {
             // Play's list replaces the old one, even when it's now empty.
             let tags = AddToPlay.tags(fromShortcutOutput: query.first { $0.name == "result" }?.value ?? "")
             settings.playTags = tags
+            settings.hasFetchedPlayTags = true
             if tags.isEmpty {
                 problem = "\"\(AddToPlay.tagsShortcutName)\" didn't return any tags."
             }
@@ -283,7 +284,7 @@ private struct PlayTagSheet: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeightChange($0) }
         }
         // The first time, there's nothing to choose from yet.
-        .onAppear { if settings.playTags.isEmpty && !sync.isFetching && !isPrivate { sync.fetch() } }
+        .onAppear { if !settings.hasFetchedPlayTags && !sync.isFetching && !isPrivate { sync.fetch() } }
         // A refreshed list may have dropped a selected tag.
         .onChange(of: settings.playTags) { selected.formIntersection(settings.playTags) }
     }
