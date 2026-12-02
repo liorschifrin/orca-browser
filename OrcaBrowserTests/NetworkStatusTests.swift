@@ -4,13 +4,13 @@ import XCTest
 final class NetworkStatusTests: XCTestCase {
     func testSpeedTestPhrasesMatch() {
         for phrase in ["speed test", "Speedtest", "  wifi speed ", "internet speed check", "Wi‑Fi test",
-                       "check wifi", "my internet speed", "net speed", "run speed test"] {
+                       "check wifi", "wifi", "WiFi", "Wi‑Fi", "my internet speed", "net speed", "run speed test"] {
             XCTAssertTrue(SpeedTest.matches(phrase), phrase)
         }
     }
 
     func testOtherSearchesDoNotMatch() {
-        for phrase in ["", "speed", "wifi", "speed of light", "test", "need for speed",
+        for phrase in ["", "speed", "internet", "speed of light", "test", "need for speed",
                        "wifi password", "speed test results from last year"] {
             XCTAssertFalse(SpeedTest.matches(phrase), phrase)
         }

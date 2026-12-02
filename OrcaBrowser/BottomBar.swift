@@ -38,7 +38,8 @@ struct BottomBar: View {
                     NetworkBadge(onSignIn: onNetworkSignIn)
 
                     #if DEBUG
-                    if AppSettings.shared.showDebugStats {
+                    // The network badge takes this spot while it shows.
+                    if AppSettings.shared.showDebugStats, NetworkStatus.shared.state == .online {
                         DebugStatsAnchor()
                     }
                     #endif

@@ -167,15 +167,16 @@ enum SpeedTest {
         "network", "connection", "my", "run", "net",
     ]
 
-    /// "speed test", "wifi speed", "speedtest", "internet speed check", ...
-    /// Only short phrases made of these words, so a real search about speed
-    /// ("speed of light") is left alone.
+    /// "wifi", "speed test", "wifi speed", "speedtest", "internet speed check",
+    /// ... Only short phrases made of these words, so a real search about
+    /// speed ("speed of light") is left alone.
     static func matches(_ text: String) -> Bool {
         let query = text.lowercased().replacingOccurrences(of: "‑", with: "-")
         let parts = query.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !parts.isEmpty, parts.count <= 4, parts.allSatisfy(words.contains) else { return false }
         let set = Set(parts)
         if set.contains("speedtest") { return true }
+        if parts == ["wifi"] || parts == ["wi-fi"] { return true }
         if set.contains("speed") { return parts.count > 1 }
         let isAboutWiFi = set.contains("wifi") || set.contains("wi-fi") || set.contains("internet")
         return isAboutWiFi && (set.contains("test") || set.contains("check") || set.contains("checker"))
