@@ -158,13 +158,19 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     /// Turns youtube.com/shorts/ID addresses into the normal watch page when
     /// Shorts are set to open as videos. This covers full page loads; taps
     /// inside YouTube are caught by the page script.
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, preferences: WKWebpagePreferences, decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
         let isMainFrame = action.targetFrame?.isMainFrame ?? true
+        // A saved copy shows as it was saved, with the page's scripts off.
+        if isMainFrame, tab?.takeOfflineLoad(action.request.url) == true {
+            preferences.allowsContentJavaScript = false
+            decisionHandler(.allow, preferences)
+            return
+        }
         if AppSettings.shared.opensShortsAsVideos,
            isMainFrame,
            let url = action.request.url,
            let watchURL = ShortsFilter.watchURL(forShorts: url) {
-            decisionHandler(.cancel)
+            decisionHandler(.cancel, preferences)
             tab?.load(watchURL)
             return
         }
@@ -178,7 +184,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         // the page itself: an ad in a frame mustn't be able to switch apps
         // without asking, even by loading the link into the whole page.
         if isMainFrame, let url = action.request.url, let appURL = AppLink.appURL(for: url) {
-            decisionHandler(.cancel)
+            decisionHandler(.cancel, preferences)
             openInApp(appURL, isFromPage: isFromPage)
             return
         }
@@ -189,7 +195,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
            action.request.httpMethod?.uppercased() ?? "GET" == "GET",
            let url = action.request.url,
            let english = GoogleLanguage.englishURL(for: url) {
-            decisionHandler(.cancel)
+            decisionHandler(.cancel, preferences)
             tab?.load(english)
             return
         }
@@ -198,7 +204,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         if isMainFrame, let url = action.request.url {
             ContentBlocker.shared.willNavigate(webView.configuration.userContentController, to: url)
         }
-        decisionHandler(Self.allowWithoutApps)
+        decisionHandler(Self.allowWithoutApps, preferences)
     }
 
     /// `.allow` lets WebKit hand addresses that an installed app claims

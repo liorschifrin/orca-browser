@@ -68,6 +68,9 @@ final class Tab: Identifiable {
     /// Higher = used more recently. Set by the store; the switcher sorts by it.
     var recency = 0
     var lastOpenedAt = Date.now
+    /// Save Offline is on: every page the tab shows is kept on the phone,
+    /// outside the space limit, until the tab is closed.
+    private(set) var keepsOffline = false
 
     /// A picture of the page, shown on its card in the switcher and as a
     /// stand-in while the tab reloads. Held in memory only while the tab is
@@ -131,6 +134,9 @@ final class Tab: Identifiable {
     /// show if it doesn't.
     @ObservationIgnored private var pendingOfflineCopy: (navigation: WKNavigation, copy: OfflinePages.Copy, url: URL, error: LoadError)?
     @ObservationIgnored private var offlineTask: Task<Void, Never>?
+    /// The address a saved copy is being loaded under, for the controller to
+    /// load it with the page's scripts off.
+    @ObservationIgnored private var offlineLoadURL: URL?
     @ObservationIgnored private var offlineSaveTask: Task<Void, Never>?
 
     /// True from the moment a web view is re-created for an unloaded tab until
@@ -207,6 +213,7 @@ final class Tab: Identifiable {
         title = saved.title
         recency = saved.recency
         lastOpenedAt = saved.lastOpenedAt ?? .now
+        keepsOffline = saved.keepsOffline ?? false
         isBlank = false
         self.hasSnapshot = hasSnapshot
         self.favicon = favicon
@@ -812,17 +819,39 @@ final class Tab: Identifiable {
 
     /// Keeps a copy of the page for when it can't be reached, once things are
     /// quiet. Not of a saved copy that's showing: that would pass it off as new.
-    private func saveOfflineCopy() {
+    /// `now` saves even if the page was saved a moment ago.
+    private func saveOfflineCopy(now: Bool = false) {
         guard !isIncognito, offlineCopy == nil, loadError == nil, let view = webView else { return }
         offlineSaveTask?.cancel()
         offlineSaveTask = Task { [weak self, weak view] in
             do {
-                try await Task.sleep(for: .seconds(1))
+                if !now { try await Task.sleep(for: .seconds(1)) }
                 try await InteractionBudget.shared.waitForIdle(allowSwitcher: true)
                 guard let self, let view, webView === view, offlineCopy == nil else { return }
-                await OfflinePages.shared.save(from: view, isIncognito: isIncognito)
+                await OfflinePages.shared.save(
+                    from: view, isIncognito: isIncognito,
+                    keepingFor: keepsOffline && !fileOwner.isPeek ? id : nil, force: now
+                )
             } catch { }
         }
+    }
+
+    /// Save Offline, from the site menu: keeps this tab's pages until it's
+    /// closed. Turning it off deletes them (the ordinary copies stay).
+    func setKeepsOffline(_ keep: Bool) {
+        guard !isIncognito, !fileOwner.isPeek, keep != keepsOffline else { return }
+        keepsOffline = keep
+        if keep { saveOfflineCopy(now: true) } else { OfflinePages.shared.removeKept(for: id) }
+        onChange?()
+    }
+
+    /// True once for the load of a saved copy, which shows as it was saved.
+    /// Its scripts would only reach for the network, and anti-bot checks
+    /// (Reuters' "verifying device") then replace the page.
+    func takeOfflineLoad(_ url: URL?) -> Bool {
+        guard let offlineLoadURL, url == offlineLoadURL else { return false }
+        self.offlineLoadURL = nil
+        return true
     }
 
     /// Loads the copy kept of `url` in place of the page that couldn't be
@@ -830,12 +859,13 @@ final class Tab: Identifiable {
     private func showOfflineCopy(of url: URL, otherwise error: LoadError) {
         offlineTask?.cancel()
         offlineTask = Task { [weak self] in
-            let saved = await OfflinePages.shared.read(url)
+            let saved = await OfflinePages.shared.read(url, keptFor: keepsOffline ? id : nil)
             guard let self, !Task.isCancelled, !isClosed, let view = webView else { return }
             guard let (content, copy) = saved else {
                 loadError = error
                 return
             }
+            offlineLoadURL = url
             let navigation = switch content {
             case .archive(let data):
                 view.load(data, mimeType: "application/x-webarchive", characterEncodingName: "utf-8", baseURL: url)
@@ -992,7 +1022,7 @@ final class Tab: Identifiable {
         if let pending = pendingOfflineCopy, pending.navigation === navigation {
             // The saved copy itself wouldn't load, so it's no use.
             pendingOfflineCopy = nil
-            OfflinePages.shared.remove(pending.url)
+            OfflinePages.shared.remove(pending.url, keptFor: keepsOffline ? id : nil)
             loadError = pending.error
             return
         }
@@ -1003,7 +1033,7 @@ final class Tab: Identifiable {
             coversPage: beforeCommit && hasCommittedPage
         )
         if !isIncognito, OfflinePages.isUnreachable(nsError), let failedURL,
-           OfflinePages.shared.hasCopy(of: failedURL) {
+           OfflinePages.shared.hasCopy(of: failedURL, keptFor: keepsOffline ? id : nil) {
             showOfflineCopy(of: failedURL, otherwise: error)
         } else {
             loadError = error

@@ -15,6 +15,9 @@ import WebKit
 /// `<key>` is a hash of the address without its #fragment. The folder is in
 /// Caches: it isn't backed up, and iOS may empty it when the phone is nearly
 /// full. Incognito pages are never saved.
+///
+/// A tab with Save Offline on also keeps its pages among its own files (see
+/// `TabPersistence.keptOfflineFile`), outside the space limit, until it's closed.
 @MainActor
 final class OfflinePages {
     static let shared = OfflinePages(directory: URL.cachesDirectory.appending(path: "OfflinePages", directoryHint: .isDirectory))
@@ -58,13 +61,15 @@ final class OfflinePages {
 
     // MARK: - Saving
 
-    /// Keeps a copy of the page showing in `view`. Does nothing for pages
-    /// that aren't on the web, or that were saved a moment ago.
-    func save(from view: WKWebView, isIncognito: Bool) async {
-        guard !isIncognito, AppSettings.shared.savesOfflinePages,
+    /// Keeps a copy of the page showing in `view`, and with `keepingFor`, a
+    /// second one among that tab's files. Does nothing for pages that aren't
+    /// on the web, or (unless `force`) that were saved a moment ago.
+    func save(from view: WKWebView, isIncognito: Bool, keepingFor tabID: UUID? = nil, force: Bool = false) async {
+        let savesCopy = AppSettings.shared.savesOfflinePages
+        guard !isIncognito, savesCopy || tabID != nil,
               let url = view.url, Self.isSaveable(url), !view.isLoading else { return }
         let key = Self.key(for: url)
-        if let last = lastSaved[key], Date.now.timeIntervalSince(last) < Self.resaveInterval { return }
+        if !force, let last = lastSaved[key], Date.now.timeIntervalSince(last) < Self.resaveInterval { return }
         lastSaved[key] = .now
 
         let archive = await withCheckedContinuation { continuation in
@@ -81,17 +86,41 @@ final class OfflinePages {
             }
         }
 
-        let (directory, archiveFile, textFile) = (directory, file(key, "webarchive"), file(key, "json"))
-        queue.async {
-            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            if let archive, archive.count <= Self.largestArchive {
-                try? archive.write(to: archiveFile, options: .atomic)
-            }
-            if let text, let data = try? JSONEncoder().encode(text) {
-                try? data.write(to: textFile, options: .atomic)
-            }
-            Self.prune(directory)
+        let directory = directory
+        let shared = savesCopy ? (file(key, "webarchive"), file(key, "json")) : nil
+        let kept = tabID.map {
+            (TabPersistence.keptOfflineFile(for: $0, "\(key).webarchive"), TabPersistence.keptOfflineFile(for: $0, "\(key).json"))
         }
+        queue.async {
+            let textData = text.flatMap { try? JSONEncoder().encode($0) }
+            if let (archiveFile, textFile) = shared {
+                try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                Self.write(archive: archive.flatMap { $0.count <= Self.largestArchive ? $0 : nil },
+                           text: text, textData: textData, to: archiveFile, textFile)
+                Self.prune(directory)
+            }
+            if let (archiveFile, textFile) = kept {
+                Self.write(archive: archive, text: text, textData: textData, to: archiveFile, textFile)
+            }
+        }
+    }
+
+    /// Writes a page's copies, unless the page now has far less text than the
+    /// copy already kept: then it's most likely a check or error page in its
+    /// place (an anti-bot "verifying device" screen), and the good copy stays.
+    nonisolated private static func write(archive: Data?, text: SavedText?, textData: Data?, to archiveFile: URL, _ textFile: URL) {
+        if let old = (try? Data(contentsOf: textFile)).flatMap({ try? JSONDecoder().decode(SavedText.self, from: $0) }),
+           isLikelyReplacement(old: old.text.count, new: text?.text.count ?? 0) {
+            return
+        }
+        if let archive { try? archive.write(to: archiveFile, options: .atomic) }
+        if let textData { try? textData.write(to: textFile, options: .atomic) }
+    }
+
+    /// True when a page with `new` characters of text shouldn't replace a
+    /// copy with `old`: a real article doesn't lose most of its text.
+    nonisolated static func isLikelyReplacement(old: Int, new: Int) -> Bool {
+        old >= 1_000 && new * 5 < old
     }
 
     /// Finds the page's text: the article if it marks one, else everything.
@@ -109,36 +138,54 @@ final class OfflinePages {
 
     // MARK: - Reading
 
-    /// True if a copy of the page is kept (a quick check of the folder).
-    func hasCopy(of url: URL) -> Bool {
+    /// Where copies of the page may be, best first: the tab's own (with Save
+    /// Offline on), then the shared ones.
+    private func candidates(_ url: URL, keptFor tabID: UUID?) -> [URL] {
         let key = Self.key(for: url)
-        return [file(key, "webarchive"), file(key, "json")].contains {
+        let kept = tabID.map {
+            [TabPersistence.keptOfflineFile(for: $0, "\(key).webarchive"), TabPersistence.keptOfflineFile(for: $0, "\(key).json")]
+        } ?? []
+        return kept + [file(key, "webarchive"), file(key, "json")]
+    }
+
+    /// True if a copy of the page is kept (a quick check of the folders).
+    func hasCopy(of url: URL, keptFor tabID: UUID? = nil) -> Bool {
+        candidates(url, keptFor: tabID).contains {
             FileManager.default.fileExists(atPath: $0.path(percentEncoded: false))
         }
     }
 
     /// The best copy kept of the page: the whole page if it's still there,
     /// else its text.
-    func read(_ url: URL) async -> (Content, Copy)? {
-        let key = Self.key(for: url)
-        let (archiveFile, textFile) = (file(key, "webarchive"), file(key, "json"))
+    func read(_ url: URL, keptFor tabID: UUID? = nil) async -> (Content, Copy)? {
+        let files = candidates(url, keptFor: tabID)
         return await Task.detached(priority: .userInitiated) { () -> (Content, Copy)? in
-            if let data = try? Data(contentsOf: archiveFile) {
-                return (.archive(data), Copy(savedAt: Self.modified(archiveFile), isTextOnly: false))
+            for file in files where file.pathExtension == "webarchive" {
+                if let data = try? Data(contentsOf: file) {
+                    return (.archive(data), Copy(savedAt: Self.modified(file), isTextOnly: false))
+                }
             }
-            if let data = try? Data(contentsOf: textFile),
-               let saved = try? JSONDecoder().decode(SavedText.self, from: data) {
-                return (.text(title: saved.title, text: saved.text), Copy(savedAt: Self.modified(textFile), isTextOnly: true))
+            for file in files where file.pathExtension == "json" {
+                if let data = try? Data(contentsOf: file),
+                   let saved = try? JSONDecoder().decode(SavedText.self, from: data) {
+                    return (.text(title: saved.title, text: saved.text), Copy(savedAt: Self.modified(file), isTextOnly: true))
+                }
             }
             return nil
         }.value
     }
 
+    /// Deletes the pages a tab kept with Save Offline.
+    func removeKept(for tabID: UUID) {
+        queue.async {
+            for file in TabPersistence.keptOfflineFiles(for: tabID) { try? FileManager.default.removeItem(at: file) }
+        }
+    }
+
     /// Throws away a copy that turned out not to load.
-    func remove(_ url: URL) {
-        let key = Self.key(for: url)
-        lastSaved[key] = nil
-        let files = [file(key, "webarchive"), file(key, "json")]
+    func remove(_ url: URL, keptFor tabID: UUID? = nil) {
+        lastSaved[Self.key(for: url)] = nil
+        let files = candidates(url, keptFor: tabID)
         queue.async { for file in files { try? FileManager.default.removeItem(at: file) } }
     }
 

@@ -43,3 +43,12 @@ struct OfflinePagesTests {
         #expect(!OfflinePages.isSaveable(URL(string: "file:///tmp/a.html")!))
     }
 }
+
+extension OfflinePagesTests {
+    @Test func aCheckScreenDoesNotReplaceAGoodCopy() {
+        #expect(OfflinePages.isLikelyReplacement(old: 8_000, new: 200))
+        #expect(!OfflinePages.isLikelyReplacement(old: 8_000, new: 6_000))
+        // A short page may change freely.
+        #expect(!OfflinePages.isLikelyReplacement(old: 500, new: 10))
+    }
+}
