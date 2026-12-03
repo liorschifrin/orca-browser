@@ -570,8 +570,8 @@ final class BrowserStore {
         guard space == .normal, !isRestoringSession, !tab.isBlank, !tab.isIncognito else { return }
         let entry = TabPersistence.archivedEntry(for: tab, at: .now, reason: .closed)
         archivedTabs = archivedTabs.filter { $0.id != entry.id } + [entry]
-        TabPersistence.archiveInBackground([tab], among: normalTabs, selectedID: normalSelectedID, list: archivedTabs) { [weak self] in
-            self?.archiveFailed(entry)
+        TabPersistence.archiveInBackground([tab], among: normalTabs, selectedID: normalSelectedID, list: archivedTabs) { [weak self, revision = tab.snapshotRevision] in
+            self?.archiveFailed(entry, snapshotRevision: revision)
         }
         closedPictureRevisions[entry.id] = tab.snapshotRevision
         closedForUndo(entry.id)
@@ -579,14 +579,14 @@ final class BrowserStore {
 
     /// The archive couldn't be written, so the tab wasn't really kept:
     /// it's put back among the open tabs from its own files.
-    private func archiveFailed(_ entry: ArchivedTab) {
+    private func archiveFailed(_ entry: ArchivedTab, snapshotRevision: Int) {
         archivedTabs.removeAll { $0.id == entry.id }
         // A later close may have written a list that still names it.
         TabPersistence.saveArchiveListInBackground(archivedTabs)
         recentlyClosed.removeAll { $0 == entry.id }
-        let revision = closedPictureRevisions.removeValue(forKey: entry.id)
+        closedPictureRevisions[entry.id] = nil
         guard !normalTabs.contains(where: { $0.id == entry.id }) else { return }
-        rejoin(TabPersistence.reopen(entry.tab, snapshotRevision: revision))
+        rejoin(TabPersistence.reopen(entry.tab, snapshotRevision: snapshotRevision))
         reopenedCount += 1
     }
 
