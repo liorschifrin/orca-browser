@@ -76,9 +76,12 @@ struct ErrorView: View {
     private var message: String {
         switch state {
         case .offline:
-            "This page will load when you’re back online."
+            error.retriesSafely
+                ? "This page will load when you’re back online."
+                : "The form wasn’t sent. Try again once you’re back online."
         case .noInternet:
-            "Connected to \(network.connection.name ?? "a network"), but it isn’t reaching the internet. This page will load when it does."
+            "Connected to \(network.connection.name ?? "a network"), but it isn’t reaching the internet. "
+                + (error.retriesSafely ? "This page will load when it does." : "The form wasn’t sent.")
         case .needsSignIn:
             "This Wi‑Fi network wants you to sign in before it reaches the internet."
         case .online:

@@ -52,8 +52,9 @@ final class NetworkStatus {
 
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private var checkTask: Task<Void, Never>?
-    /// When the internet last came back, until a late failure has used it.
+    /// When the internet last came back.
     @ObservationIgnored private var reconnectedAt: Date?
+    @ObservationIgnored private var lateRetryTask: Task<Void, Never>?
     @ObservationIgnored private let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -85,12 +86,16 @@ final class NetworkStatus {
     /// out whether the internet is actually reachable.
     func pageFailedToConnect() {
         guard state == .online, connection != .unavailable else { return }
-        // A page that was already failing when the network came back reports
-        // it a moment later, after the reconnect retry ran. Retry once more.
+        // Pages that were already failing when the network came back report
+        // it a moment later, after the reconnect retry ran. Retry them too,
+        // in one pass for failures that arrive together. The window ends the
+        // retries, so a page that keeps failing isn't retried forever.
         if let reconnectedAt, Date.now.timeIntervalSince(reconnectedAt) < Self.lateFailureWindow {
-            self.reconnectedAt = nil
-            Task {
+            guard lateRetryTask == nil else { return }
+            lateRetryTask = Task {
                 try? await Task.sleep(for: .seconds(1))
+                lateRetryTask = nil
+                guard !Task.isCancelled, state == .online else { return }
                 onReconnect?()
             }
             return
@@ -118,6 +123,9 @@ final class NetworkStatus {
         if !isSatisfied {
             checkTask?.cancel()
             checkTask = nil
+            lateRetryTask?.cancel()
+            lateRetryTask = nil
+            reconnectedAt = nil
             state = .offline
         } else if state == .online {
             return
@@ -154,14 +162,15 @@ final class NetworkStatus {
         // follow. The redirect itself is the answer.
         if let (data, response) = try? await session.data(from: Self.signInURL, delegate: NoRedirects()),
            let status = (response as? HTTPURLResponse)?.statusCode {
-            if status == 200 {
-                // A sign-in network shows its own page in place of Apple's.
-                return String(decoding: data, as: UTF8.self).contains("Success") ? .online : .needsSignIn
+            if status == 200, String(decoding: data, as: UTF8.self).contains("Success") { return .online }
+            // Anything else in place of Apple's page is a sign-in page, or a
+            // network that blocks plain http (a work proxy) while the rest
+            // of the internet works. A sign-in network blocks https too.
+            if status == 200 || (300..<400).contains(status) {
+                return await reachesSecurely() ? .online : .needsSignIn
             }
-            if (300..<400).contains(status) { return .needsSignIn }
         }
-        // No answer, or an error status: some networks block plain http
-        // (a work proxy) while the rest of the internet works.
+        // No answer, or an error status.
         return await reachesSecurely() ? .online : .noInternet
     }
 
