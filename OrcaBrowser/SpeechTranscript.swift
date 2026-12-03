@@ -8,7 +8,10 @@ struct SpeechTranscript {
 
     /// Apple's transcriber punctuates sentences; queries read better without
     /// the trailing period. Periods inside tokens ("apple.com", "3.5") stay.
-    var queryText: String {
+    var queryText: String { Self.searchQuery(text) }
+
+    /// The same clean-up for text from any recognizer, such as OpenAI's.
+    static func searchQuery(_ text: String) -> String {
         text.replacingOccurrences(of: #"\.+(?=\s|$)"#, with: "", options: .regularExpression)
     }
 

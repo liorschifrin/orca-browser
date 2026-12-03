@@ -9,6 +9,7 @@ struct SettingsView: View {
     @State private var credentialError: String?
     @State private var isConfirmingClearHistory = false
     @State private var isConfirmingClearClipboard = false
+    @State private var editsTextDictation = false
 
     var body: some View {
         NavigationStack {
@@ -123,32 +124,27 @@ struct SettingsView: View {
                             Text(provider.title).tag(provider)
                         }
                     }
-                    if settings.voiceSearchProvider == .openAI {
-                        SecureField(hasAPIKey ? "Replace API key" : "OpenAI API key", text: $apiKey)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .onSubmit(saveAPIKey)
-                        Button("Save API key", action: saveAPIKey)
-                            .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        if hasAPIKey {
-                            Label("API key saved in Keychain", systemImage: "checkmark.shield")
-                            Button("Remove API key", role: .destructive) {
-                                do {
-                                    try VoiceSearchCredentials.remove()
-                                    hasAPIKey = false
-                                    apiKey = ""
-                                } catch {
-                                    credentialError = error.localizedDescription
-                                }
-                            }
-                        }
-                    }
                 } header: {
                     Text("Voice search")
                 } footer: {
                     Text(settings.voiceSearchProvider == .apple
                          ? "Swipe up from +, speak, then release to use your selected destination. Apple shows a live preview and finishes recognition before searching. Speech stays on device in your preferred iPhone language. A speech model may download on first use."
-                         : "Recordings are sent to OpenAI only when you release the microphone. Uses gpt-transcribe and your own API billing. Your key stays in this device's Keychain. Local recordings are deleted after transcription or cancellation.")
+                         : "Swipe up from +, speak, then release to use your selected destination. OpenAI uses your own API billing; its options are below. In incognito, on-device dictation is always used and nothing is sent to OpenAI.")
+                }
+                Section {
+                    Toggle("Mic on the keyboard", isOn: $settings.showsDictationMic)
+                    Picker("Speech recognition", selection: $settings.textDictationProvider) {
+                        ForEach(VoiceSearchProvider.allCases) { provider in
+                            Text(provider.title).tag(provider)
+                        }
+                    }
+                } header: {
+                    Text("Dictation into text fields")
+                } footer: {
+                    Text("Adds a mic above the keyboard, and in the search field, that types what you say into any text field or web page. Hold it and let go to finish, or tap once to start and tap again to stop. To cancel, slide onto the \u{2715} that appears and let go, or tap the \u{2715} at the top. It never appears for password fields, and in incognito always stays on your device. Its speech recognition is chosen here, apart from voice search.")
+                }
+                if usesOpenAI {
+                    openAIDictationSection
                 }
             }
             .confirmationDialog("Clear history", isPresented: $isConfirmingClearHistory, titleVisibility: .visible) {
@@ -171,6 +167,118 @@ struct SettingsView: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private var usesOpenAI: Bool {
+        settings.voiceSearchProvider == .openAI || settings.textDictationProvider == .openAI
+    }
+
+    /// Whether the dictation type being edited is set to OpenAI.
+    private var selectedTypeUsesOpenAI: Bool {
+        (editsTextDictation ? settings.textDictationProvider : settings.voiceSearchProvider) == .openAI
+    }
+
+    @ViewBuilder
+    private var apiKeyRows: some View {
+        SecureField(hasAPIKey ? "Replace API key" : "OpenAI API key", text: $apiKey)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .onSubmit(saveAPIKey)
+        Button("Save API key", action: saveAPIKey)
+            .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        if hasAPIKey {
+            Label("API key saved in Keychain", systemImage: "checkmark.shield")
+            Button("Remove API key", role: .destructive) {
+                do {
+                    try VoiceSearchCredentials.remove()
+                    hasAPIKey = false
+                    apiKey = ""
+                } catch {
+                    credentialError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private var dictationOptions: Binding<OpenAIDictationOptions> {
+        editsTextDictation ? $settings.textDictation : $settings.openAIDictation
+    }
+
+    @ViewBuilder
+    private var openAIDictationSection: some View {
+        Section {
+            apiKeyRows
+            Picker("Dictation type", selection: $editsTextDictation) {
+                Text("Voice search").tag(false)
+                Text("Text fields").tag(true)
+            }
+            .pickerStyle(.segmented)
+            Group {
+            Picker("Mode", selection: dictationOptions.mode) {
+                ForEach(OpenAIDictationMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            LabeledContent("Model", value: dictationOptions.wrappedValue.mode.model)
+            NavigationLink {
+                OpenAILanguagesView(languages: dictationOptions.languages)
+            } label: {
+                HStack {
+                    Text("Languages")
+                    Spacer()
+                    Text(OpenAIDictationLanguage.summary(of: dictationOptions.wrappedValue.languages))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            if dictationOptions.wrappedValue.mode == .live {
+                Picker("Delay", selection: dictationOptions.delay) {
+                    Text("Model default").tag(OpenAIDictationDelay?.none)
+                    ForEach(OpenAIDictationDelay.allCases) { delay in
+                        Text(delay.title).tag(OpenAIDictationDelay?.some(delay))
+                    }
+                }
+            }
+            Toggle("On-device fallback", isOn: dictationOptions.fallsBackToOnDevice)
+            TextField("Prompt", text: dictationOptions.prompt, axis: .vertical)
+                .lineLimit(2...6)
+            TextField("Keywords", text: dictationOptions.keywordsText, axis: .vertical)
+                .lineLimit(2...6)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            }
+            .disabled(!selectedTypeUsesOpenAI)
+            NavigationLink {
+                OpenAIRequestHistoryView()
+            } label: {
+                HStack {
+                    Text("Request history")
+                    Spacer()
+                    Text(OpenAIRequestLog.shared.totalCost.formattedAsDictationCost)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("OpenAI dictation")
+        } footer: {
+            Text(dictationFooter)
+        }
+    }
+
+    private var dictationFooter: String {
+        let fallback = dictationOptions.wrappedValue.fallsBackToOnDevice
+            ? "On-device fallback: if OpenAI fails or is slow to answer, the recording is transcribed on this iPhone instead, and the request history says so. Live dictation keeps a temporary copy of the audio on the phone for this, deleted afterward. "
+            : "On-device fallback is off, so an OpenAI failure shows an error and nothing is typed. "
+        let off = selectedTypeUsesOpenAI ? "" : "\(editsTextDictation ? "Dictation into text fields" : "Voice search") is set to on-device speech, so these options aren't used; choose OpenAI for it above. "
+        let account = "OpenAI uses your own API billing. Your key stays in this device's Keychain, and local recordings are deleted after transcription or cancellation. "
+        let context = off + account + "Voice search and text-field dictation have independent settings. " + fallback + "Languages are what you might speak, sent as a hint; choose none to let the model decide. The prompt describes what you'll talk about. Keywords are exact words or names to listen for, separated by commas or new lines."
+        switch dictationOptions.wrappedValue.mode {
+        case .standard:
+            return "Standard records while you hold and uploads the recording when you release it (gpt-transcribe, about $0.0045 a minute). \(context)"
+        case .live:
+            return "Live streams audio to OpenAI while you hold, so text appears as you speak (gpt-live-transcribe, about $0.017 a minute). Delay is how long it waits before showing text: a longer delay can be more accurate. If OpenAI rejects a delay, choose Model default. \(context)"
+        }
     }
 
     private func saveAPIKey() {
@@ -210,6 +318,43 @@ private struct OfflinePagesSection: View {
             Text("Keeps a copy of each page you open, shown when it can’t load because you have no connection. Full pages use up to \(OfflinePages.archiveBudget.formatted(.byteCount(style: .file))), plus a text-only copy of each in up to \(OfflinePages.textBudget.formatted(.byteCount(style: .file))) more; the oldest go first. Incognito pages are never saved, and clearing history deletes the copies of those pages (but not pages a tab keeps with Save Offline). Pages kept with Save Offline count toward the space used, and are deleted here too; those tabs keep saving the pages they show next.")
         }
         .task { spaceUsed = await OfflinePages.shared.spaceUsed() }
+    }
+}
+
+/// Tick every language you might speak. Picking none lets OpenAI detect it.
+private struct OpenAILanguagesView: View {
+    @Binding var languages: [OpenAIDictationLanguage]
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(OpenAIDictationLanguage.allCases) { language in
+                    Button {
+                        toggle(language)
+                    } label: {
+                        HStack {
+                            Text(language.title).foregroundStyle(.primary)
+                            Spacer()
+                            if languages.contains(language) {
+                                Image(systemName: "checkmark").foregroundStyle(.tint)
+                            }
+                        }
+                    }
+                }
+            } footer: {
+                Text("OpenAI treats these as the languages to expect, which helps with short phrases. With none ticked it detects the language itself.")
+            }
+        }
+        .navigationTitle("Languages")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func toggle(_ language: OpenAIDictationLanguage) {
+        let chosen = languages.contains(language)
+            ? languages.filter { $0 != language }
+            : languages + [language]
+        // Keep the list's own order, so the same choices always save the same way.
+        languages = OpenAIDictationLanguage.allCases.filter { chosen.contains($0) }
     }
 }
 
