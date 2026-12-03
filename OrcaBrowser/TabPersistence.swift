@@ -96,6 +96,8 @@ enum TabPersistence {
     /// Tabs whose archiving failed: their files stay put until a save lists
     /// the tab again. Only touched on `queue`.
     nonisolated(unsafe) private static var heldFiles: Set<UUID> = []
+    /// Whether the latest session write failed. Only touched on `queue`.
+    nonisolated(unsafe) private static var sessionWriteFailed = false
 
     /// One piece of disk work, prepared on the main thread and run on `queue`.
     nonisolated private enum Write: @unchecked Sendable {
@@ -262,7 +264,7 @@ enum TabPersistence {
         for write in writes {
             switch write {
             case .session(let session, let url):
-                try? JSONEncoder().encode(session).write(to: url, options: .atomic)
+                sessionWriteFailed = (try? JSONEncoder().encode(session).write(to: url, options: .atomic)) == nil
             case .data(let data, let url):
                 try? data.write(to: url, options: .atomic)
             case .jpeg(let image, let url):
@@ -280,23 +282,36 @@ enum TabPersistence {
     nonisolated private static func migrateClosedTabs(into archived: [ArchivedTab]) -> [ArchivedTab] {
         let folder = URL.applicationSupportDirectory.appending(path: "ClosedTabs", directoryHint: .isDirectory)
         guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) else { return archived }
-        let stashed = (try? Data(contentsOf: folder.appending(path: "session.json")))
-            .flatMap { try? JSONDecoder().decode([SavedTab].self, from: $0) } ?? []
+        let listFile = folder.appending(path: "session.json")
+        let stashed: [SavedTab]
+        if FileManager.default.fileExists(atPath: listFile.path(percentEncoded: false)) {
+            // An unreadable stash is left alone rather than thrown away.
+            guard let data = try? Data(contentsOf: listFile),
+                  let list = try? JSONDecoder().decode([SavedTab].self, from: data) else { return archived }
+            stashed = list
+        } else {
+            stashed = []
+        }
         let known = Set(archived.map(\.id))
         let moving = stashed.filter { !known.contains($0.id) }
         let now = Date.now
         let list = archived + moving.map { ArchivedTab(tab: $0, archivedAt: now, reason: .closed) }
-        do {
-            if !moving.isEmpty {
+        if !moving.isEmpty {
+            let ids = Set(moving.map(\.id))
+            do {
                 try FileManager.default.createDirectory(at: TabArchive.shared.directory, withIntermediateDirectories: true)
-                try copyFiles(of: Set(moving.map(\.id)), from: folder, to: TabArchive.shared.directory)
+                // Close All listed tabs before moving their files, so an
+                // interrupted one left some in Tabs. Those first; the stash's
+                // own copies win.
+                try? copyFiles(of: ids, from: directory, to: TabArchive.shared.directory)
+                try copyFiles(of: ids, from: folder, to: TabArchive.shared.directory)
                 try TabArchive.shared.save(list)
+            } catch {
+                return archived
             }
-            try FileManager.default.removeItem(at: folder)
-            return list
-        } catch {
-            return archived
         }
+        try? FileManager.default.removeItem(at: folder)
+        return list
     }
 
     /// Writes the archive list on `queue`, after any list queued before it.
@@ -394,8 +409,11 @@ enum TabPersistence {
     /// written on `queue`, after any list an archiving queued earlier.
     static func removeArchivedInBackground(_ id: UUID, list: [ArchivedTab]) {
         queue.async {
-            // If the list can't be written it still names the tab, so its
-            // files must stay.
+            // Undo's tab must be in a saved session before the archive lets
+            // go of it. If that failed, the archive keeps it (startup prefers
+            // the archive). If the list can't be written it still names the
+            // tab, so its files must stay.
+            guard !sessionWriteFailed else { return }
             if (try? TabArchive.shared.save(list)) != nil { removeArchivedFiles(of: id) }
         }
     }

@@ -331,6 +331,11 @@ final class BrowserStore {
             normalSelectedID = tab.id
             normalTabs.removeAll { $0.isBlank }
             for blank in blanks { blank.teardown() }
+            // It is the page on screen now (unless the incognito window is).
+            if space == .normal {
+                tab.activate()
+                tab.peek?.tab.activate()
+            }
         } else if let current = normalTabs.first(where: { $0.id == normalSelectedID }) {
             markUsed(current)
         }
