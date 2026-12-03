@@ -18,6 +18,8 @@ struct BottomBar: View {
     let onShowTabs: () -> Void
     /// Called when the build stamp is pressed and held.
     let onShowBuildNotes: () -> Void
+    /// Called when the badge for a Wi-Fi network that wants a sign-in is tapped.
+    let onNetworkSignIn: () -> Void
     /// Called with the selected destination address for a finished voice search.
     let onVoiceSearch: (URL) -> Void
 
@@ -33,8 +35,11 @@ struct BottomBar: View {
                 HStack(spacing: 12) {
                     TabSwitcherButton(count: tabCount, action: onShowTabs)
 
+                    NetworkBadge(maxWidth: networkBadgeRoom, onSignIn: onNetworkSignIn)
+
                     #if DEBUG
-                    if AppSettings.shared.showDebugStats {
+                    // The network badge takes this spot while it shows.
+                    if AppSettings.shared.showDebugStats, NetworkStatus.shared.state == .online {
                         DebugStatsAnchor()
                     }
                     #endif
@@ -88,6 +93,14 @@ struct BottomBar: View {
         )
     }
 
+    /// Room between the tabs button and the + button, so the badge never
+    /// reaches under +, which owns touches in its capsule.
+    private var networkBadgeRoom: CGFloat? {
+        guard plusButtonFrame != .zero else { return nil }
+        // The row's side padding, the tabs button, and the row's spacing.
+        return max(0, plusButtonFrame.minX - 20 - 44 - 12 - 8)
+    }
+
     /// Follows the debug settings switch. Release builds have no switch, so a
     /// stamped one always shows it.
     private var showsBuildStamp: Bool {
@@ -107,12 +120,19 @@ struct BottomBar: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Edit Address")
 
-            Text(tab.displayName)
-                .allowsHitTesting(false)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-                // Keeps the name clear of the buttons on either side.
-                .padding(.horizontal, 72)
+            // On plain-http pages, "Not Secure" goes first; where it would
+            // squeeze the name, only its icon stays.
+            ViewThatFits(in: .horizontal) {
+                siteName(warning: tab.isNotSecure ? "Not Secure" : nil)
+                    .fixedSize()
+                // Long names are cut short here.
+                siteName(warning: tab.isNotSecure ? "" : nil)
+            }
+            .allowsHitTesting(false)
+            .font(.caption.weight(.medium))
+            .accessibilityElement(children: .combine)
+            // Keeps the name clear of the buttons on either side.
+            .padding(.horizontal, 72)
 
             HStack(spacing: 0) {
                 if let url = tab.url {
@@ -132,6 +152,20 @@ struct BottomBar: View {
         .padding(.horizontal, 6)
         .frame(height: 24)
         .background(.thinMaterial, in: .capsule)
+    }
+
+    /// The site name, after a warning icon and `warning` when there is one.
+    private func siteName(warning: String?) -> some View {
+        HStack(spacing: 4) {
+            if let warning {
+                Text("\(Image(systemName: "exclamationmark.triangle.fill")) \(warning)")
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .accessibilityLabel("Not Secure")
+            }
+            Text(tab.displayName)
+        }
+        .lineLimit(1)
     }
 
     private var siteSettingsButton: some View {
@@ -157,6 +191,67 @@ struct BottomBar: View {
             .disabled(tab.isBlank)
             .accessibilityLabel(tab.isLoading ? "Stop" : "Reload")
         }
+    }
+}
+
+/// Says so while the internet can't be reached; hidden otherwise. On a
+/// Wi-Fi network that wants a sign-in, tapping it opens the sign-in page;
+/// with no internet, it checks again.
+private struct NetworkBadge: View {
+    /// With large text the words don't fit, and only the icon shows.
+    let maxWidth: CGFloat?
+    let onSignIn: () -> Void
+    private let network = NetworkStatus.shared
+
+    var body: some View {
+        Group {
+            switch network.state {
+            case .online:
+                EmptyView()
+            case .offline:
+                label("Offline", systemName: "wifi.slash")
+                    .accessibilityElement(children: .combine)
+            case .noInternet:
+                Button(action: network.recheck) {
+                    label("No Internet", systemName: "wifi.exclamationmark")
+                }
+                .accessibilityHint("Checks the connection again")
+            case .needsSignIn:
+                Button(action: onSignIn) {
+                    label("Sign In", systemName: "person.badge.key")
+                }
+                .accessibilityLabel("Sign in to Wi-Fi")
+            }
+        }
+        .buttonStyle(.plain)
+        .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .leading)))
+        .animation(.snappy(duration: 0.2), value: network.state)
+    }
+
+    private func label(_ text: String, systemName: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            capsule {
+                HStack(spacing: 4) {
+                    Image(systemName: systemName)
+                    Text(text)
+                }
+            }
+            capsule { Image(systemName: systemName) }
+        }
+        .frame(maxWidth: maxWidth, alignment: .leading)
+        .accessibilityLabel(text)
+    }
+
+    private func capsule(@ViewBuilder _ content: () -> some View) -> some View {
+        content()
+            .font(.caption2.weight(.semibold))
+            // Past this the icon outgrows the pill's fixed height.
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(.thinMaterial, in: .capsule)
+            .fixedSize()
     }
 }
 
