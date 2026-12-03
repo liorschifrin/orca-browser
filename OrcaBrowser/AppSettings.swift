@@ -47,8 +47,16 @@ final class AppSettings {
     private static let hideShortsKey = "hideShorts"
     private static let opensShortsAsVideosKey = "opensShortsAsVideos"
     private static let showsPlaybackBarKey = "showsPlaybackBar"
+    private static let playTagsKey = "playTags"
+    private static let hasFetchedPlayTagsKey = "hasFetchedPlayTags"
     private static let hidesOpenAppKey = "hidesOpenApp"
+    private static let showsSponsorSkipKey = "showsSponsorSkip"
     private static let showsHeaderToolsKey = "showsHeaderTools"
+    private static let slowsDownYouTubeKey = "slowsDownYouTube"
+    private static let speedBumpsKey = "speedBumps.v1"
+    private static let limitsReelsKey = "limitsReels"
+    private static let reelLimitKey = "reelLimit"
+    private static let instagramFollowingOnlyKey = "instagramFollowingOnly"
     private static let blockAdsKey = "blockAds"
     private static let blockTrackersKey = "blockTrackers"
     private static let blockCookieBannersKey = "blockCookieBanners"
@@ -61,7 +69,27 @@ final class AppSettings {
     private static let showDebugStatsKey = "showDebugStats"
     private static let autoArchiveTabsKey = "autoArchiveTabs"
     private static let autoArchiveDaysKey = "autoArchiveDays"
+    private static let searchSuggestionsKey = "searchSuggestions"
+
+    var searchSuggestions: Bool {
+        didSet { defaults.set(searchSuggestions, forKey: Self.searchSuggestionsKey) }
+    }
+
+    private static let suggestionLookKey = "suggestionLook"
+
+    /// Which layout the search screen uses: One panel or Floating.
+    var suggestionLook: SuggestionLook {
+        didSet { defaults.set(suggestionLook.rawValue, forKey: Self.suggestionLookKey) }
+    }
+
     private static let savesClipboardHistoryKey = "savesClipboardHistory"
+    private static let showsArchiveButtonKey = "showsArchiveButton"
+
+    /// Shows the archive.ph button on pages that look like articles. On by
+    /// default; the site menu offers archive.ph on every page either way.
+    var showsArchiveButton: Bool {
+        didSet { defaults.set(showsArchiveButton, forKey: Self.showsArchiveButtonKey) }
+    }
 
     /// Remembers everything copied in the app and whatever is on the
     /// clipboard when it opens. On by default.
@@ -127,6 +155,24 @@ final class AppSettings {
         didSet { defaults.set(showsPlaybackBar, forKey: Self.showsPlaybackBarKey) }
     }
 
+    /// Offers to skip a video's sponsored segment while it plays, from
+    /// SponsorBlock's list. On by default.
+    var showsSponsorSkip: Bool {
+        didSet { defaults.set(showsSponsorSkip, forKey: Self.showsSponsorSkipKey) }
+    }
+
+    /// The tags offered when adding a video to Play: the last list fetched
+    /// from Play by the "Get Play Tags" shortcut.
+    var playTags: [String] {
+        didSet { defaults.set(playTags, forKey: Self.playTagsKey) }
+    }
+
+    /// Play has answered at least once, even with no tags, so opening the
+    /// picker doesn't fetch again; the refresh arrow still does.
+    var hasFetchedPlayTags: Bool {
+        didSet { defaults.set(hasFetchedPlayTags, forKey: Self.hasFetchedPlayTagsKey) }
+    }
+
     /// Hides the "Open App" button in YouTube's top bar. On by default.
     var hidesOpenApp: Bool {
         didSet { defaults.set(hidesOpenApp, forKey: Self.hidesOpenAppKey) }
@@ -135,6 +181,43 @@ final class AppSettings {
     /// Shows the time and the chapters button in YouTube's top bar. On by default.
     var showsHeaderTools: Bool {
         didSet { defaults.set(showsHeaderTools, forKey: Self.showsHeaderToolsKey) }
+    }
+
+    /// Locks YouTube's home recommendations, each video and the videos under
+    /// it behind a countdown (`YouTubeSpeedBumps`). On by default.
+    var slowsDownYouTube: Bool {
+        didSet { defaults.set(slowsDownYouTube, forKey: Self.slowsDownYouTubeKey) }
+    }
+
+    /// How long each YouTube countdown is, by day and at night.
+    var speedBumps: YouTubeSpeedBumps.Settings {
+        didSet {
+            if let data = try? JSONEncoder().encode(speedBumps) {
+                defaults.set(data, forKey: Self.speedBumpsKey)
+            }
+        }
+    }
+
+    /// What YouTube pages are given: the countdowns, or nil when switched off.
+    var speedBumpsInPage: YouTubeSpeedBumps.Settings? {
+        slowsDownYouTube ? speedBumps : nil
+    }
+
+    /// Limits how many Instagram reels you can watch a day
+    /// (`InstagramLimits`). On by default.
+    var limitsReels: Bool {
+        didSet { defaults.set(limitsReels, forKey: Self.limitsReelsKey) }
+    }
+
+    /// How many reels a day. 20 by default.
+    var reelLimit: Int {
+        didSet { defaults.set(reelLimit, forKey: Self.reelLimitKey) }
+    }
+
+    /// Hides ads and posts from accounts you don't follow in Instagram's
+    /// home feed. On by default.
+    var instagramFollowingOnly: Bool {
+        didSet { defaults.set(instagramFollowingOnly, forKey: Self.instagramFollowingOnlyKey) }
     }
 
     /// Blocks ads in every tab. On by default.
@@ -187,6 +270,8 @@ final class AppSettings {
                 voice: defaults.data(forKey: Self.voiceQueryOptionsKey)
             )
         }
+        searchSuggestions = defaults.object(forKey: Self.searchSuggestionsKey) as? Bool ?? true
+        suggestionLook = SuggestionLook(rawValue: defaults.string(forKey: Self.suggestionLookKey) ?? "") ?? .panel
         savesClipboardHistory = defaults.object(forKey: Self.savesClipboardHistoryKey) as? Bool ?? true
         showsDictationMic = defaults.object(forKey: Self.showsDictationMicKey) as? Bool ?? true
         let savedDictation = defaults.data(forKey: Self.openAIDictationKey)
@@ -206,8 +291,19 @@ final class AppSettings {
         // anyone who already had it on.
         opensShortsAsVideos = defaults.object(forKey: Self.opensShortsAsVideosKey) as? Bool ?? hidesShorts
         showsPlaybackBar = defaults.object(forKey: Self.showsPlaybackBarKey) as? Bool ?? true
+        let playTags = defaults.stringArray(forKey: Self.playTagsKey) ?? []
+        self.playTags = playTags
+        hasFetchedPlayTags = defaults.bool(forKey: Self.hasFetchedPlayTagsKey) || !playTags.isEmpty
         hidesOpenApp = defaults.object(forKey: Self.hidesOpenAppKey) as? Bool ?? true
+        showsSponsorSkip = defaults.object(forKey: Self.showsSponsorSkipKey) as? Bool ?? true
         showsHeaderTools = defaults.object(forKey: Self.showsHeaderToolsKey) as? Bool ?? true
+        slowsDownYouTube = defaults.object(forKey: Self.slowsDownYouTubeKey) as? Bool ?? true
+        speedBumps = defaults.data(forKey: Self.speedBumpsKey)
+            .flatMap { try? JSONDecoder().decode(YouTubeSpeedBumps.Settings.self, from: $0) }
+            ?? YouTubeSpeedBumps.Settings()
+        limitsReels = defaults.object(forKey: Self.limitsReelsKey) as? Bool ?? true
+        reelLimit = max(1, defaults.object(forKey: Self.reelLimitKey) as? Int ?? 20)
+        instagramFollowingOnly = defaults.object(forKey: Self.instagramFollowingOnlyKey) as? Bool ?? true
         blockAds = defaults.object(forKey: Self.blockAdsKey) as? Bool ?? true
         blockTrackers = defaults.object(forKey: Self.blockTrackersKey) as? Bool ?? true
         blockCookieBanners = defaults.object(forKey: Self.blockCookieBannersKey) as? Bool ?? true
@@ -223,5 +319,6 @@ final class AppSettings {
             rawValue: defaults.string(forKey: Self.textDictationProviderKey) ?? ""
         ) ?? voiceProvider
         showDebugStats = defaults.object(forKey: Self.showDebugStatsKey) as? Bool ?? true
+        showsArchiveButton = defaults.object(forKey: Self.showsArchiveButtonKey) as? Bool ?? true
     }
 }
