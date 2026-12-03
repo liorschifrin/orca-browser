@@ -65,6 +65,9 @@ final class Dictation {
     /// A field that takes text has the keyboard (not a password field).
     private(set) var canDictate = true
     private(set) var keepsListening = false
+    /// The app is in front. Incognito words aren't shown otherwise, so they
+    /// can't end up in the app switcher.
+    private(set) var isAppActive = true
     @ObservationIgnored private var pressStarted: Date?
     @ObservationIgnored private var stopsOnRelease = false
     @ObservationIgnored private weak var target: UIResponder?
@@ -78,6 +81,12 @@ final class Dictation {
         center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] note in
             let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
             MainActor.assumeIsolated { self?.keyboardMoved(to: frame) }
+        }
+        center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.isAppActive = false }
+        }
+        center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.isAppActive = true }
         }
         for name in [UITextField.textDidBeginEditingNotification, UITextView.textDidBeginEditingNotification] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -167,6 +176,14 @@ final class Dictation {
         }
     }
 
+    /// The system took the touch away, or the mic disappeared under the
+    /// finger. However short the press, nothing should go on listening unseen.
+    func pressAbandoned() {
+        stopsOnRelease = false
+        pressStarted = nil
+        if speech.isBusy { stop() }
+    }
+
     /// For VoiceOver and anyone who can't hold: one action each way.
     func toggle() {
         if speech.isBusy {
@@ -184,8 +201,10 @@ final class Dictation {
         speech.finish { [weak self] text in self?.deliver(text, into: target) }
     }
 
-    /// Throws away what was said so far.
+    /// Throws away what was said so far, including words kept from it when
+    /// the app was interrupted.
     func cancel() {
+        if wasInterrupted, speech.isBusy { savedText = nil }
         autoStop?.cancel()
         keepsListening = false
         stopsOnRelease = false
@@ -451,7 +470,7 @@ struct DictationMicButton: View {
         guard !forcesCancelGuide else { return }
         isPressed = false
         translation = .zero
-        dictation.pressEnded()
+        dictation.pressAbandoned()
     }
 
     /// A track from the mic to a target: slide onto the target and let go to
@@ -561,7 +580,7 @@ struct DictationOverlay: View {
             card { Text(error).foregroundStyle(.red) }
                 .allowsHitTesting(false)
         } else if dictation.speech.isBusy {
-            let words = dictation.speech.transcript
+            let words = dictation.isPrivate && !dictation.isAppActive ? "" : dictation.speech.transcript
             card {
                 HStack(spacing: 8) {
                     Text(words.isEmpty ? dictation.speech.status ?? "" : words)

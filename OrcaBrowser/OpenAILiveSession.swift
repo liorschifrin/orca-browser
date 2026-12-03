@@ -142,6 +142,11 @@ final class OpenAILiveSession: LiveTranscribing {
             try await socket.send(.string(#"{"type":"input_audio_buffer.commit"}"#))
             return try await results.value
         } catch {
+            // The connection had already failed: that, not the commit that
+            // couldn't be sent on it, is what went wrong.
+            if !timedOut, case .failure(let failure) = await results.result, !(failure is CancellationError) {
+                throw Self.connectionError(failure)
+            }
             if timedOut { throw VoiceSearchError.timedOut("OpenAI didn't send the text back in time. It may still charge for the request.") }
             throw Self.connectionError(error)
         }
@@ -158,7 +163,10 @@ final class OpenAILiveSession: LiveTranscribing {
 
     /// OpenAI's own errors already read well; anything else is the network.
     private static func connectionError(_ error: Error) -> Error {
-        error is VoiceSearchError || error is CancellationError
+        if (error as? URLError)?.code == .timedOut {
+            return VoiceSearchError.timedOut("OpenAI didn't answer in time. It may still charge for the request.")
+        }
+        return error is VoiceSearchError || error is CancellationError
             ? error
             : VoiceSearchError.message("The connection to OpenAI failed. Check your API key and internet connection.")
     }

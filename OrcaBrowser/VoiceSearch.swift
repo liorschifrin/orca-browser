@@ -83,8 +83,10 @@ final class VoiceSearch {
     /// dictation share it: only the latest taker puts it back, so a recording
     /// that was cancelled while starting can't switch off the one after it.
     private static var audioOwner: UUID?
-    /// How the audio session was before any recording took it.
-    private static var audioBeforeRecording: AudioConfiguration?
+    /// How the audio session was before any recording took it. Only touched
+    /// on `audioQueue`, where the session itself is changed, so it's always
+    /// read in the order the changes happen.
+    nonisolated(unsafe) private static var audioBeforeRecording: AudioConfiguration?
 
     nonisolated private struct AudioConfiguration: Sendable {
         let category: AVAudioSession.Category
@@ -200,10 +202,7 @@ final class VoiceSearch {
             }
             Self.audioOwner = identifier
             do {
-                let previous = try await Self.activateAudioSession()
-                // A recording cancelled while starting has already set it up;
-                // what came before that is what to go back to.
-                if Self.audioBeforeRecording == nil { Self.audioBeforeRecording = previous }
+                try await Self.activateAudioSession()
             } catch {
                 Self.releaseAudio(identifier)
                 guard sessionID == identifier else { return }
@@ -262,22 +261,25 @@ final class VoiceSearch {
         }
     }
 
-    /// Sets the session up for recording and returns how it was before.
-    nonisolated private static func activateAudioSession() async throws -> AudioConfiguration {
-        try await withCheckedThrowingContinuation { continuation in
+    /// Sets the session up for recording, remembering how it was unless an
+    /// earlier recording that hasn't put it back already did.
+    nonisolated private static func activateAudioSession() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             audioQueue.async {
                 let audioSession = AVAudioSession.sharedInstance()
-                let previous = AudioConfiguration(
-                    category: audioSession.category,
-                    mode: audioSession.mode,
-                    options: audioSession.categoryOptions
-                )
+                if audioBeforeRecording == nil {
+                    audioBeforeRecording = AudioConfiguration(
+                        category: audioSession.category,
+                        mode: audioSession.mode,
+                        options: audioSession.categoryOptions
+                    )
+                }
                 do {
                     try audioSession.setCategory(.record, mode: .measurement)
                     // iOS mutes haptics while recording unless this is on.
                     try audioSession.setAllowHapticsAndSystemSoundsDuringRecording(true)
                     try audioSession.setActive(true)
-                    continuation.resume(returning: previous)
+                    continuation.resume()
                 } catch {
                     continuation.resume(throwing: error)
                 }
@@ -289,15 +291,15 @@ final class VoiceSearch {
     private static func releaseAudio(_ identifier: UUID) {
         guard audioOwner == identifier else { return }
         audioOwner = nil
-        guard let previous = audioBeforeRecording else { return }
-        audioBeforeRecording = nil
-        restoreAudioSession(previous)
+        restoreAudioSession()
     }
 
     /// Hands the audio back (other apps' sound resumes) and puts the session
     /// back how it was.
-    nonisolated private static func restoreAudioSession(_ previous: AudioConfiguration) {
+    nonisolated private static func restoreAudioSession() {
         audioQueue.async {
+            guard let previous = audioBeforeRecording else { return }
+            audioBeforeRecording = nil
             let audioSession = AVAudioSession.sharedInstance()
             try? audioSession.setAllowHapticsAndSystemSoundsDuringRecording(false)
             try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
