@@ -90,9 +90,11 @@ final class BrowserStore {
     }
 
     /// The internet is back: pages that failed for lack of it load again.
-    /// Only tabs with a live page, so unloaded tabs stay unloaded.
+    /// Only tabs with a live page, so unloaded tabs stay unloaded, and only
+    /// plain page loads: a form that was sending data waits for Try Again.
     private func retryConnectionFailures() {
-        for tab in allTabs where tab.isLoaded && tab.loadError?.connectionProblem != nil {
+        for tab in allTabs where tab.isLoaded {
+            guard let error = tab.loadError, error.connectionProblem != nil, error.retriesSafely else { continue }
             tab.retryFailedLoad()
         }
     }

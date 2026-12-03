@@ -198,6 +198,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         if isMainFrame, let url = action.request.url {
             ContentBlocker.shared.willNavigate(webView.configuration.userContentController, to: url)
         }
+        if isMainFrame {
+            tab?.mainFrameRequestIsGET = action.request.httpMethod?.uppercased() ?? "GET" == "GET"
+        }
         decisionHandler(Self.allowWithoutApps)
     }
 

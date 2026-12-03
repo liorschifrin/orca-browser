@@ -123,6 +123,8 @@ final class Tab: Identifiable {
     @ObservationIgnored private var crashedRepeatedly = false
     /// This web view has shown a page, which stays behind a failed load.
     @ObservationIgnored private var hasCommittedPage = false
+    /// Whether the latest page request was a GET, for `LoadError.retriesSafely`.
+    @ObservationIgnored var mainFrameRequestIsGET = true
 
     /// True from the moment a web view is re-created for an unloaded tab until
     /// its page shows up. The browser covers the gap with the card's picture.
@@ -152,6 +154,9 @@ final class Tab: Identifiable {
         var coversPage = false
         /// Set for failures that came from the connection rather than the site.
         var connectionProblem: URLError.Code?
+        /// The failed request was a plain page load, so loading its address
+        /// again is the same request. A form that sent data isn't.
+        var retriesSafely = true
     }
 
     /// Back/forward list and scroll position, kept while the web view is gone.
@@ -936,7 +941,8 @@ final class Tab: Identifiable {
             message: nsError.localizedDescription,
             failedURL: nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
             coversPage: beforeCommit && hasCommittedPage,
-            connectionProblem: connectionProblem
+            connectionProblem: connectionProblem,
+            retriesSafely: mainFrameRequestIsGET
         )
         if connectionProblem != nil { NetworkStatus.shared.pageFailedToConnect() }
     }

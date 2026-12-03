@@ -127,8 +127,13 @@ final class NetworkStatus {
 
     private func check() async -> State {
         do {
-            let (data, _) = try await session.data(from: Self.signInURL)
-            return String(decoding: data, as: UTF8.self).contains("Success") ? .online : .needsSignIn
+            // A sign-in network often answers with a redirect to its own
+            // http page, which the app's security settings wouldn't let this
+            // request follow. The redirect itself is the answer.
+            let (data, response) = try await session.data(from: Self.signInURL, delegate: NoRedirects())
+            let isSuccess = (response as? HTTPURLResponse)?.statusCode == 200
+                && String(decoding: data, as: UTF8.self).contains("Success")
+            return isSuccess ? .online : .needsSignIn
         } catch {
             return .noInternet
         }
@@ -138,6 +143,14 @@ final class NetworkStatus {
         let wasUnreachable = state != .online
         state = newState
         if wasUnreachable, newState == .online { onReconnect?() }
+    }
+}
+
+/// Stops the connectivity check at the first redirect, so the redirect
+/// response comes back instead of being followed.
+private nonisolated final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 
