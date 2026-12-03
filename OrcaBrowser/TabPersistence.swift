@@ -60,7 +60,7 @@ enum TabPersistence {
                     result.selectedID = session.selectedID
                 }
                 result.files = Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? [])
-                result.archived = TabArchive.shared.loadSettingAsideUnreadable()
+                result.archived = migrateClosedTabs(into: TabArchive.shared.loadSettingAsideUnreadable())
                 // Quitting partway through archiving can leave a tab in both
                 // lists. It was on its way out, so the archive keeps it.
                 let archivedIDs = Set(result.archived.map(\.id))
@@ -245,7 +245,7 @@ enum TabPersistence {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             perform(writes)
             heldFiles.subtract(keep)
-            removeFiles(in: directory, except: keep.union(heldFiles), peeks: peeks)
+            removeFiles(in: directory, except: keep.union(heldFiles), peeks: peeks.union(heldFiles))
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     // On disk now, unless a newer picture took its place.
@@ -274,6 +274,35 @@ enum TabPersistence {
     }
 
     // MARK: - Archived tabs
+
+    /// "Close All", now gone, kept tabs in a folder of their own. They move
+    /// to the archive, as closed tabs, and the folder goes once it's saved.
+    nonisolated private static func migrateClosedTabs(into archived: [ArchivedTab]) -> [ArchivedTab] {
+        let folder = URL.applicationSupportDirectory.appending(path: "ClosedTabs", directoryHint: .isDirectory)
+        guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) else { return archived }
+        let stashed = (try? Data(contentsOf: folder.appending(path: "session.json")))
+            .flatMap { try? JSONDecoder().decode([SavedTab].self, from: $0) } ?? []
+        let known = Set(archived.map(\.id))
+        let moving = stashed.filter { !known.contains($0.id) }
+        let now = Date.now
+        let list = archived + moving.map { ArchivedTab(tab: $0, archivedAt: now, reason: .closed) }
+        do {
+            if !moving.isEmpty {
+                try FileManager.default.createDirectory(at: TabArchive.shared.directory, withIntermediateDirectories: true)
+                try copyFiles(of: Set(moving.map(\.id)), from: folder, to: TabArchive.shared.directory)
+                try TabArchive.shared.save(list)
+            }
+            try FileManager.default.removeItem(at: folder)
+            return list
+        } catch {
+            return archived
+        }
+    }
+
+    /// Writes the archive list on `queue`, after any list queued before it.
+    static func saveArchiveListInBackground(_ list: [ArchivedTab]) {
+        queue.async { try? TabArchive.shared.save(list) }
+    }
 
     static func archivedEntry(for tab: Tab, at date: Date, reason: ArchivedTab.Reason) -> ArchivedTab {
         ArchivedTab(tab: savedTab(tab), archivedAt: date, reason: reason)
@@ -365,8 +394,9 @@ enum TabPersistence {
     /// written on `queue`, after any list an archiving queued earlier.
     static func removeArchivedInBackground(_ id: UUID, list: [ArchivedTab]) {
         queue.async {
-            try? TabArchive.shared.save(list)
-            removeArchivedFiles(of: id)
+            // If the list can't be written it still names the tab, so its
+            // files must stay.
+            if (try? TabArchive.shared.save(list)) != nil { removeArchivedFiles(of: id) }
         }
     }
 

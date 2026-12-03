@@ -76,6 +76,27 @@ struct TabArchiveTests {
         #expect(Set(asides) == [Data("invalid json".utf8), Data("also invalid".utf8)])
     }
 
+    @Test func tabsStashedByCloseAllMoveToTheArchive() async throws {
+        let folder = URL.applicationSupportDirectory.appending(path: "ClosedTabs")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stashed = SavedTab(id: UUID(), url: URL(string: "https://example.com/stashed"), title: "Stashed", recency: 1)
+        try JSONEncoder().encode([stashed]).write(to: folder.appending(path: "session.json"))
+        try Data("state".utf8).write(to: folder.appending(path: "\(stashed.id.uuidString).state"))
+        defer {
+            if let list = try? TabArchive.shared.load() {
+                try? TabArchive.shared.save(list.filter { $0.id != stashed.id })
+            }
+            try? FileManager.default.removeItem(at: TabArchive.shared.directory.appending(path: "\(stashed.id.uuidString).state"))
+        }
+
+        let startup = await TabPersistence.loadStartup()
+        let migrated = try #require(startup.archived.first { $0.id == stashed.id })
+        #expect(migrated.reason == .closed)
+        #expect(try TabArchive.shared.load().contains { $0.id == stashed.id })
+        #expect(FileManager.default.fileExists(atPath: TabArchive.shared.directory.appending(path: "\(stashed.id.uuidString).state").path))
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+    }
+
     @Test func closingATabArchivesItAndUndoBringsItBack() async throws {
         let store = BrowserStore()
         await store.restoreSession()

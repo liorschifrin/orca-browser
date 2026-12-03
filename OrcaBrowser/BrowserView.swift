@@ -84,6 +84,8 @@ struct BrowserView: View {
                     barMix: $barMix,
                     reloadTrigger: switcherReloadTrigger,
                     onSelect: { tab in
+                        // Undo may have replaced this (blank) card meanwhile.
+                        guard let tab = store.tabs.first(where: { $0.id == tab.id }) ?? store.selectedTab else { return }
                         store.select(tab)
                         closeSwitcher()
                         // Opening the window's empty tab goes on to a new search.
@@ -290,6 +292,7 @@ struct BrowserView: View {
         .onChange(of: settings.blockTrackers) { ContentBlocker.shared.settingsChanged() }
         .onChange(of: settings.blockCookieBanners) { ContentBlocker.shared.settingsChanged() }
         .onChange(of: settings.autoArchiveTabs) { archiveInactiveTabs() }
+        .onChange(of: store.reopenedCount) { if isSwitching { switcherReloadTrigger += 1 } }
         .onChange(of: settings.autoArchiveDays) { archiveInactiveTabs() }
         .sheet(isPresented: $isShowingArchive, onDismiss: {
             switcherReloadTrigger += 1

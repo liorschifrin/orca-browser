@@ -53,6 +53,9 @@ final class BrowserStore {
     /// the card reuses the thumbnail it showed and never an older one.
     @ObservationIgnored private var closedPictureRevisions: [ArchivedTab.ID: Int] = [:]
     static let undoWindow = Duration.seconds(10)
+    /// Counts tabs put back because archiving them failed, so the switcher
+    /// can show them again.
+    private(set) var reopenedCount = 0
 
     /// Counts up every time a tab becomes the current one. Each tab remembers
     /// the value it got, which gives us "most recently used" ordering.
@@ -300,16 +303,19 @@ final class BrowserStore {
 
     /// Puts an undone tab back, unless the archive let go of it meanwhile.
     private func bringBack(_ tab: Tab, from entry: ArchivedTab) {
-        guard archivedTabs.contains(where: { $0.id == entry.id }),
+        // The very entry Undo started from: not one from a later close.
+        guard archivedTabs.contains(where: { $0.id == entry.id && $0.archivedAt == entry.archivedAt }),
               !normalTabs.contains(where: { $0.id == tab.id }) else {
             TabPersistence.releaseFiles(of: tab.id)
             return
         }
         let remaining = archivedTabs.filter { $0.id != entry.id }
         archivedTabs = remaining
-        TabPersistence.removeArchivedInBackground(entry.id, list: remaining)
         tab.lastOpenedAt = .now
+        // The session is saved with the tab before the archive lets go of
+        // it, so it is never in neither.
         rejoin(tab)
+        TabPersistence.removeArchivedInBackground(entry.id, list: remaining)
     }
 
     /// A tab coming back to the normal tabs. With only blank tabs there it
@@ -562,10 +568,13 @@ final class BrowserStore {
     /// it's put back among the open tabs from its own files.
     private func archiveFailed(_ entry: ArchivedTab) {
         archivedTabs.removeAll { $0.id == entry.id }
+        // A later close may have written a list that still names it.
+        TabPersistence.saveArchiveListInBackground(archivedTabs)
         recentlyClosed.removeAll { $0 == entry.id }
         closedPictureRevisions[entry.id] = nil
         guard !normalTabs.contains(where: { $0.id == entry.id }) else { return }
         rejoin(TabPersistence.reopen(entry.tab))
+        reopenedCount += 1
     }
 
     private func replaceWithBlankTab() {
