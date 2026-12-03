@@ -132,7 +132,13 @@ final class Tab: Identifiable {
     private(set) var offlineCopy: OfflinePages.Copy?
     /// A saved copy being loaded, until it starts showing; `error` is what to
     /// show if it doesn't.
-    @ObservationIgnored private var pendingOfflineCopy: (navigation: WKNavigation, copy: OfflinePages.Copy, url: URL, error: LoadError)?
+    @ObservationIgnored private var pendingOfflineCopy: (navigation: WKNavigation, copy: OfflinePages.Copy, backup: OfflinePages.Backup?, url: URL, error: LoadError)?
+    /// The text saved with the full copy showing, to fall back on.
+    @ObservationIgnored private var offlineBackup: OfflinePages.Backup?
+    /// A page you went to (or reloaded) couldn't load for lack of a
+    /// connection, so the one showing stayed. Shown for a moment.
+    private(set) var showsNoConnection = false
+    @ObservationIgnored private var noConnectionTask: Task<Void, Never>?
     @ObservationIgnored private var offlineTask: Task<Void, Never>?
     /// The address a saved copy is being loaded under, for the controller to
     /// load it with the page's scripts off.
@@ -667,8 +673,11 @@ final class Tab: Identifiable {
         restoreLoadTask?.cancel()
         offlineTask?.cancel()
         offlineSaveTask?.cancel()
+        noConnectionTask?.cancel()
+        showsNoConnection = false
         pendingOfflineCopy = nil
         offlineCopy = nil
+        offlineBackup = nil
         metadataTask?.cancel()
         sponsorTask?.cancel()
         sponsorTaskVideoID = nil
@@ -813,8 +822,39 @@ final class Tab: Identifiable {
         }
         snapshotIsStale = true
         scheduleSnapshot()
-        saveOfflineCopy()
+        if offlineCopy != nil { fallBackToTextIfEmpty() } else { saveOfflineCopy() }
         onChange?()
+    }
+
+    /// A full copy keeps the page as the site sent it. A page its scripts
+    /// fill in comes back nearly empty with them off, so show the text
+    /// saved with it instead.
+    private func fallBackToTextIfEmpty() {
+        guard let backup = offlineBackup, let view = webView else { return }
+        offlineBackup = nil
+        Task { [weak self, weak view] in
+            let shown = (try? await view?.callAsyncJavaScript(
+                "return \(OfflinePages.textScript)", contentWorld: .defaultClient
+            )) as? [String]
+            guard let self, let view, webView === view, offlineCopy?.isTextOnly == false,
+                  OfflinePages.isLikelyReplacement(old: backup.text.count, new: shown?.last?.count ?? 0) else { return }
+            let html = OfflinePages.textPage(title: backup.title, text: backup.text)
+            _ = try? await view.callAsyncJavaScript(
+                OfflinePages.replaceDocumentScript, arguments: ["html": html], contentWorld: .defaultClient
+            )
+            offlineCopy = OfflinePages.Copy(savedAt: backup.savedAt, isTextOnly: true)
+        }
+    }
+
+    /// Says for a moment that there's no connection, over the page that stayed.
+    private func flashNoConnection() {
+        showsNoConnection = true
+        noConnectionTask?.cancel()
+        noConnectionTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            self?.showsNoConnection = false
+        }
     }
 
     /// Keeps a copy of the page for when it can't be reached, once things are
@@ -861,7 +901,7 @@ final class Tab: Identifiable {
         offlineTask = Task { [weak self] in
             let saved = await OfflinePages.shared.read(url, keptFor: keepsOffline ? id : nil)
             guard let self, !Task.isCancelled, !isClosed, let view = webView else { return }
-            guard let (content, copy) = saved else {
+            guard let (content, copy, backup) = saved else {
                 loadError = error
                 return
             }
@@ -872,7 +912,7 @@ final class Tab: Identifiable {
             case .text(let title, let text):
                 view.loadHTMLString(OfflinePages.textPage(title: title, text: text), baseURL: url)
             }
-            if let navigation { pendingOfflineCopy = (navigation, copy, url, error) } else { loadError = error }
+            if let navigation { pendingOfflineCopy = (navigation, copy, backup, url, error) } else { loadError = error }
         }
     }
 
@@ -881,8 +921,10 @@ final class Tab: Identifiable {
     func pageDidCommit(_ navigation: WKNavigation?) {
         if let pending = pendingOfflineCopy, pending.navigation === navigation {
             offlineCopy = pending.copy
+            offlineBackup = pending.backup
         } else {
             offlineCopy = nil
+            offlineBackup = nil
         }
         pendingOfflineCopy = nil
         hasCommittedPage = true
@@ -1032,9 +1074,19 @@ final class Tab: Identifiable {
             failedURL: failedURL,
             coversPage: beforeCommit && hasCommittedPage
         )
-        if !isIncognito, OfflinePages.isUnreachable(nsError), let failedURL,
+        // Reloading the page that's showing (or its saved copy) without a
+        // connection leaves it as it is.
+        let showing = webView?.backForwardList.currentItem?.url
+        let isPageShowing = error.coversPage && failedURL.map { failed in
+            showing.map { OfflinePages.key(for: $0) == OfflinePages.key(for: failed) } ?? false
+        } ?? true
+        if !isIncognito, !isPageShowing, OfflinePages.isUnreachable(nsError), let failedURL,
            OfflinePages.shared.hasCopy(of: failedURL, keptFor: keepsOffline ? id : nil) {
             showOfflineCopy(of: failedURL, otherwise: error)
+        } else if error.coversPage, OfflinePages.isOffline(nsError) {
+            // A link tapped, or a reload, with no connection: the page
+            // showing stays, rather than an error covering it.
+            flashNoConnection()
         } else {
             loadError = error
         }

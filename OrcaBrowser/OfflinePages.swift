@@ -53,6 +53,14 @@ final class OfflinePages {
         case text(title: String, text: String)
     }
 
+    /// The text kept alongside a full copy, for when the full copy shows
+    /// much less of it (a page its scripts fill in, which are off in a copy).
+    struct Backup {
+        let title: String
+        let text: String
+        let savedAt: Date
+    }
+
     nonisolated private struct SavedText: Codable {
         var url: URL
         var title: String
@@ -124,7 +132,7 @@ final class OfflinePages {
     }
 
     /// Finds the page's text: the article if it marks one, else everything.
-    private static let textScript = """
+    static let textScript = """
     (function () {
       var root = document.querySelector('article') || document.querySelector('main, [role="main"]') || document.body;
       if (!root) { return null; }
@@ -157,18 +165,24 @@ final class OfflinePages {
 
     /// The best copy kept of the page: the whole page if it's still there,
     /// else its text.
-    func read(_ url: URL, keptFor tabID: UUID? = nil) async -> (Content, Copy)? {
+    /// With a full copy comes the text saved with it, if there is any.
+    func read(_ url: URL, keptFor tabID: UUID? = nil) async -> (Content, Copy, Backup?)? {
         let files = candidates(url, keptFor: tabID)
-        return await Task.detached(priority: .userInitiated) { () -> (Content, Copy)? in
+        return await Task.detached(priority: .userInitiated) { () -> (Content, Copy, Backup?)? in
+            func text(_ file: URL) -> Backup? {
+                guard let data = try? Data(contentsOf: file),
+                      let saved = try? JSONDecoder().decode(SavedText.self, from: data) else { return nil }
+                return Backup(title: saved.title, text: saved.text, savedAt: Self.modified(file))
+            }
             for file in files where file.pathExtension == "webarchive" {
                 if let data = try? Data(contentsOf: file) {
-                    return (.archive(data), Copy(savedAt: Self.modified(file), isTextOnly: false))
+                    let backup = text(file.deletingPathExtension().appendingPathExtension("json"))
+                    return (.archive(data), Copy(savedAt: Self.modified(file), isTextOnly: false), backup)
                 }
             }
             for file in files where file.pathExtension == "json" {
-                if let data = try? Data(contentsOf: file),
-                   let saved = try? JSONDecoder().decode(SavedText.self, from: data) {
-                    return (.text(title: saved.title, text: saved.text), Copy(savedAt: Self.modified(file), isTextOnly: true))
+                if let saved = text(file) {
+                    return (.text(title: saved.title, text: saved.text), Copy(savedAt: saved.savedAt, isTextOnly: true), nil)
                 }
             }
             return nil
@@ -207,12 +221,26 @@ final class OfflinePages {
         }
     }
 
-    /// How much space the copies take, in bytes.
+    /// Removes every copy, including the pages tabs keep with Save Offline.
+    /// Those tabs go on keeping the pages they show next.
+    func removeAll() {
+        remove(savedSince: nil)
+        queue.async {
+            for file in TabPersistence.allKeptOfflineFiles() { try? FileManager.default.removeItem(at: file) }
+        }
+    }
+
+    /// How much space the copies take, in bytes, including the pages tabs
+    /// keep with Save Offline.
     func spaceUsed() async -> Int {
         let directory = directory
         return await withCheckedContinuation { continuation in
             queue.async {
-                continuation.resume(returning: Self.storedFiles(in: directory).reduce(0) { $0 + $1.size })
+                let shared = Self.storedFiles(in: directory).reduce(0) { $0 + $1.size }
+                let kept = TabPersistence.allKeptOfflineFiles().reduce(0) {
+                    $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+                }
+                continuation.resume(returning: shared + kept)
             }
         }
     }
@@ -315,4 +343,23 @@ final class OfflinePages {
             NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff,
         ].contains(error.code)
     }
+
+    /// Failures that mean the phone has no working connection, rather than
+    /// that one site is down or the address is wrong. A page already showing
+    /// then stays, instead of being covered by an error.
+    nonisolated static func isOffline(_ error: NSError) -> Bool {
+        guard error.domain == NSURLErrorDomain else { return false }
+        return [
+            NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut,
+            NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff,
+        ].contains(error.code)
+    }
+
+    /// Puts a text-only copy in place of the page showing, without a new
+    /// entry in the tab's history. Takes `html` as its argument.
+    static let replaceDocumentScript = """
+    var page = new DOMParser().parseFromString(html, 'text/html');
+    document.replaceChild(document.adoptNode(page.documentElement), document.documentElement);
+    return true;
+    """
 }

@@ -544,6 +544,11 @@ struct BrowserView: View {
                 } else if let error = tab.loadError {
                     ErrorView(error: error, retry: tab.retryFailedLoad)
                         .padding(.bottom, barHeight)
+                } else if tab.showsNoConnection, !isSwitching {
+                    NoConnectionNotice()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(.bottom, barHeight + playbackBarHeight + 12)
+                        .transition(.opacity)
                 } else if let copy = tab.offlineCopy, !isSwitching {
                     OfflineCopyBadge(copy: copy, retry: tab.reload)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)

@@ -51,3 +51,17 @@ struct OfflineCopyBadge: View {
         .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
     }
 }
+
+/// Over a page that stayed because a link or reload couldn't load.
+struct NoConnectionNotice: View {
+    var body: some View {
+        Label("No connection · Still showing this page", systemImage: "wifi.slash")
+            .font(.footnote.weight(.medium))
+            .lineLimit(1)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(.regularMaterial, in: Capsule())
+            .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+            .accessibilityAddTraits(.isStaticText)
+    }
+}
