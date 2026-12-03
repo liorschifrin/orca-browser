@@ -34,6 +34,20 @@ struct AutoArchiveTests {
         blank.teardown()
     }
 
+    @Test func keepsIncognitoTabs() async throws {
+        let store = BrowserStore()
+        await store.restoreSession()
+        store.open("https://incognito-test.invalid/old", isIncognito: true)
+        let privateTab = try #require(store.selectedTab)
+        defer {
+            store.close(privateTab)
+            for tab in store.tabs { tab.teardown() }
+        }
+        #expect(privateTab.isIncognito && !privateTab.isBlank)
+        privateTab.lastOpenedAt = now.addingTimeInterval(-30 * 24 * 60 * 60)
+        #expect(!BrowserStore.shouldAutoArchive(privateTab, selectedID: UUID(), days: 7, now: now))
+    }
+
     @Test func memoryPolicyTimestampDoesNotResetInactivity() {
         let old = tab(lastOpenedAt: now.addingTimeInterval(-30 * 24 * 60 * 60))
         old.lastViewed = now

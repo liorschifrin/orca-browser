@@ -37,7 +37,8 @@ nonisolated private struct SavedSession: Codable, Sendable {
 ///     Tabs/<id>.png         the site's icon
 ///
 /// Blank tabs aren't saved; there's nothing in them to keep.
-/// Closed-all tabs go to a second folder, ClosedTabs, laid out the same way.
+/// Closed and auto-archived tabs go to a second folder, ArchivedTabs, laid
+/// out the same way, with `archive.json` holding the list.
 @MainActor
 enum TabPersistence {
     nonisolated private static let directory = URL.applicationSupportDirectory.appending(path: "Tabs", directoryHint: .isDirectory)
@@ -46,26 +47,27 @@ enum TabPersistence {
         var tabs: [SavedTab] = []
         var selectedID: UUID?
         var files: Set<String> = []
-        var closedCount = 0
         var archived: [ArchivedTab] = []
     }
 
     static func loadStartup() async -> Startup {
-        await Task.detached(priority: .userInitiated) {
-            var result = Startup()
-            if let data = try? Data(contentsOf: directory.appending(path: "session.json")),
-               let session = try? JSONDecoder().decode(SavedSession.self, from: data) {
-                result.tabs = session.tabs
-                result.selectedID = session.selectedID
+        await withCheckedContinuation { continuation in
+            queue.async {
+                var result = Startup()
+                if let data = try? Data(contentsOf: directory.appending(path: "session.json")),
+                   let session = try? JSONDecoder().decode(SavedSession.self, from: data) {
+                    result.tabs = session.tabs
+                    result.selectedID = session.selectedID
+                }
+                result.files = Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? [])
+                result.archived = migrateClosedTabs(into: TabArchive.shared.loadSettingAsideUnreadable())
+                // Quitting partway through archiving can leave a tab in both
+                // lists. It was on its way out, so the archive keeps it.
+                let archivedIDs = Set(result.archived.map(\.id))
+                result.tabs.removeAll { archivedIDs.contains($0.id) }
+                continuation.resume(returning: result)
             }
-            result.files = Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? [])
-            let support = URL.applicationSupportDirectory
-            if let data = try? Data(contentsOf: support.appending(path: "ClosedTabs/session.json")) {
-                result.closedCount = (try? JSONDecoder().decode([SavedTab].self, from: data).count) ?? 0
-            }
-            result.archived = (try? TabArchive.shared.load()) ?? []
-            return result
-        }.value
+        }
     }
 
     static func restoreRecord(_ saved: SavedTab, files: Set<String>) -> Tab {
@@ -91,6 +93,11 @@ enum TabPersistence {
     /// Encoding pictures and writing files happens here, in order, so saving
     /// never holds up the main thread (and so never drops frames).
     private static let queue = DispatchQueue(label: "TabPersistence", qos: .utility)
+    /// Tabs whose archiving failed: their files stay put until a save lists
+    /// the tab again. Only touched on `queue`.
+    nonisolated(unsafe) private static var heldFiles: Set<UUID> = []
+    /// Whether the latest session write failed. Only touched on `queue`.
+    nonisolated(unsafe) private static var sessionWriteFailed = false
 
     /// One piece of disk work, prepared on the main thread and run on `queue`.
     nonisolated private enum Write: @unchecked Sendable {
@@ -126,7 +133,7 @@ enum TabPersistence {
 
     /// A tab from disk. Only what the tab list needs is read now; the picture
     /// and history are read when the tab is shown.
-    private static func restoredTab(_ saved: SavedTab) -> Tab {
+    private static func restoredTab(_ saved: SavedTab, snapshotRevision: Int? = nil) -> Tab {
         let fileManager = FileManager.default
         let hasSnapshot = fileManager.fileExists(atPath: file(saved.id, "jpg").path(percentEncoded: false))
         let peekHasSnapshot = fileManager.fileExists(atPath: file(saved.id, "peek.jpg").path(percentEncoded: false))
@@ -136,6 +143,7 @@ enum TabPersistence {
             favicon: image(file(saved.id, "png")),
             peekHasSnapshot: peekHasSnapshot
         )
+        if let snapshotRevision { tab.continueSnapshotRevisions(from: snapshotRevision) }
         // These files are already on disk, so the next save needn't write
         // them again.
         if hasSnapshot { writtenSnapshots[tab.id] = tab.snapshotRevision }
@@ -238,7 +246,8 @@ enum TabPersistence {
         queue.async {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             perform(writes)
-            removeFiles(in: directory, except: keep, peeks: peeks)
+            heldFiles.subtract(keep)
+            removeFiles(in: directory, except: keep.union(heldFiles), peeks: peeks.union(heldFiles))
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     // On disk now, unless a newer picture took its place.
@@ -255,7 +264,7 @@ enum TabPersistence {
         for write in writes {
             switch write {
             case .session(let session, let url):
-                try? JSONEncoder().encode(session).write(to: url, options: .atomic)
+                sessionWriteFailed = (try? JSONEncoder().encode(session).write(to: url, options: .atomic)) == nil
             case .data(let data, let url):
                 try? data.write(to: url, options: .atomic)
             case .jpeg(let image, let url):
@@ -266,83 +275,104 @@ enum TabPersistence {
         }
     }
 
-    // MARK: - Closed tabs
+    // MARK: - Archived tabs
 
-    // "Close All" puts tabs here. It's the same set of files, in a folder of
-    // its own, with `session.json` holding just the list of tabs. Nothing about
-    // them stays in memory; the next launch finds them too.
-    private static var closedDirectory: URL = {
-        let base = URL.applicationSupportDirectory.appending(path: "ClosedTabs", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        return base
-    }()
-
-    private static var closedListFile: URL {
-        closedDirectory.appending(path: "session.json")
-    }
-
-    private static func closedTabs() -> [SavedTab] {
-        guard let data = try? Data(contentsOf: closedListFile) else { return [] }
-        return (try? JSONDecoder().decode([SavedTab].self, from: data)) ?? []
-    }
-
-    static func closedTabCount() -> Int {
-        closedTabs().count
-    }
-
-    /// Moves `tabs` out to the closed folder, after any already there. Throws,
-    /// before any file moves, if the list can't be written.
-    static func stashClosed(_ tabs: [Tab], selectedID: Tab.ID) throws {
-        let closing = tabs.filter { !$0.isBlank && !$0.isIncognito }
-        guard !closing.isEmpty else { return }
-        // Bring the live files up to date, then move them rather than
-        // encoding every picture again.
-        save(tabs: tabs, selectedID: selectedID)
-
-        let list = closedTabs() + closing.map(savedTab)
-        try JSONEncoder().encode(list).write(to: closedListFile, options: .atomic)
-
-        let ids = Set(closing.map(\.id))
-        // On the save queue, so the files move only once they're written.
-        let (source, destination) = (directory, closedDirectory)
-        queue.async { moveFiles(of: ids, from: source, to: destination) }
-        writtenSnapshots = writtenSnapshots.filter { !ids.contains($0.key) }
-        writtenPeekSnapshots = writtenPeekSnapshots.filter { !ids.contains($0.key) }
-        writtenFavicons = writtenFavicons.filter { !ids.contains($0.key) }
-        writtenStates = writtenStates.filter { !ids.contains($0.key) }
-        writtenPeekStates = writtenPeekStates.filter { !ids.contains($0.key) }
-    }
-
-    /// Brings the closed tabs back, oldest-used first (none loaded yet). Their
-    /// files move back to the live folder, but the closed list stays until the
-    /// caller has saved them there; then call `clearClosed()`.
-    static func unstashClosed() -> [Tab] {
-        let list = closedTabs()
-        let ids = Set(list.map(\.id))
-        let (source, destination) = (closedDirectory, directory)
-        // Waits for any save still writing them before moving them back.
-        queue.sync { moveFiles(of: ids, from: source, to: destination) }
-
-        return list.sorted { $0.recency < $1.recency }.map(restoredTab)
-    }
-
-    static func clearClosed() {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: closedDirectory.path(percentEncoded: false))) ?? []
-        for name in names {
-            try? FileManager.default.removeItem(at: closedDirectory.appending(path: name))
+    /// "Close All", now gone, kept tabs in a folder of their own. They move
+    /// to the archive, as closed tabs, and the folder goes once it's saved.
+    nonisolated private static func migrateClosedTabs(into archived: [ArchivedTab]) -> [ArchivedTab] {
+        let folder = URL.applicationSupportDirectory.appending(path: "ClosedTabs", directoryHint: .isDirectory)
+        guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) else { return archived }
+        let listFile = folder.appending(path: "session.json")
+        let stashed: [SavedTab]
+        if FileManager.default.fileExists(atPath: listFile.path(percentEncoded: false)) {
+            // An unreadable stash is left alone rather than thrown away.
+            guard let data = try? Data(contentsOf: listFile),
+                  let list = try? JSONDecoder().decode([SavedTab].self, from: data) else { return archived }
+            stashed = list
+        } else {
+            stashed = []
         }
+        let known = Set(archived.map(\.id))
+        let moving = stashed.filter { !known.contains($0.id) }
+        let now = Date.now
+        let list = archived + moving.map { ArchivedTab(tab: $0, archivedAt: now, reason: .closed) }
+        if !moving.isEmpty {
+            let ids = Set(moving.map(\.id))
+            do {
+                try FileManager.default.createDirectory(at: TabArchive.shared.directory, withIntermediateDirectories: true)
+                // Close All listed tabs before moving their files, so an
+                // interrupted one left some in Tabs. Those first; the stash's
+                // own copies win.
+                if FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) {
+                    try copyFiles(of: ids, from: directory, to: TabArchive.shared.directory)
+                }
+                try copyFiles(of: ids, from: folder, to: TabArchive.shared.directory)
+                try TabArchive.shared.save(list)
+            } catch {
+                return archived
+            }
+        }
+        try? FileManager.default.removeItem(at: folder)
+        return list
     }
 
-    static func archive(_ archiving: [Tab], among tabs: [Tab], selectedID: Tab.ID, now: Date) throws -> [ArchivedTab] {
+    /// Writes the archive list on `queue`, after any list queued before it.
+    static func saveArchiveListInBackground(_ list: [ArchivedTab]) {
+        queue.async { try? TabArchive.shared.save(list) }
+    }
+
+    static func archivedEntry(for tab: Tab, at date: Date, reason: ArchivedTab.Reason) -> ArchivedTab {
+        ArchivedTab(tab: savedTab(tab), archivedAt: date, reason: reason)
+    }
+
+    /// Files `archiving` in the archive, which is now `list`. They are copied
+    /// only after the writes `save` just queued, so the copies are current.
+    /// Throws, with nothing archived, if the list can't be written.
+    static func archive(_ archiving: [Tab], among tabs: [Tab], selectedID: Tab.ID, list: [ArchivedTab]) throws {
         let ids = Set(archiving.map(\.id))
-        let entries = try TabArchive.shared.load().filter { !ids.contains($0.id) }
-            + archiving.map { ArchivedTab(tab: savedTab($0), archivedAt: now) }
         let (source, destination) = (directory, TabArchive.shared.directory)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         save(tabs: tabs, selectedID: selectedID)
         try queue.sync { try copyFiles(of: ids, from: source, to: destination) }
-        try TabArchive.shared.save(entries)
-        return entries
+        try TabArchive.shared.save(list)
+    }
+
+    /// The same without waiting for the disk, for closing a card, which must
+    /// stay instant. Everything is ordered on `queue`, so restoring the tab
+    /// straight away finds its files.
+    /// If the archive can't be written, the tabs' files are kept and
+    /// `failed` runs, so the tabs can be put back.
+    static func archiveInBackground(
+        _ archiving: [Tab], among tabs: [Tab], selectedID: Tab.ID, list: [ArchivedTab],
+        failed: @escaping @MainActor () -> Void
+    ) {
+        let ids = Set(archiving.map(\.id))
+        let (source, destination) = (directory, TabArchive.shared.directory)
+        let application = UIApplication.shared
+        let backgroundTask = application.beginBackgroundTask(withName: "Archive closed tabs")
+        save(tabs: tabs, selectedID: selectedID)
+        queue.async {
+            var succeeded = true
+            do {
+                try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+                try copyFiles(of: ids, from: source, to: destination)
+                try TabArchive.shared.save(list)
+            } catch {
+                succeeded = false
+                heldFiles.formUnion(ids)
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if !succeeded { failed() }
+                    application.endBackgroundTask(backgroundTask)
+                }
+            }
+        }
+    }
+
+    /// A tab whose archiving failed, back from its own (kept) files.
+    static func reopen(_ saved: SavedTab, snapshotRevision: Int?) -> Tab {
+        restoredTab(saved, snapshotRevision: snapshotRevision)
     }
 
     static func restoreArchived(_ entry: ArchivedTab) throws -> Tab {
@@ -351,18 +381,58 @@ enum TabPersistence {
         return restoredTab(entry.tab)
     }
 
-    static func removeArchived(_ id: UUID) throws -> [ArchivedTab] {
-        let entries = try TabArchive.shared.load().filter { $0.id != id }
-        queue.sync {}
-        try TabArchive.shared.save(entries)
-        let directory = TabArchive.shared.directory
+    /// The same without holding up the main thread, for Undo: the tab is
+    /// handed over once its files are back, after the archiving still
+    /// queued. It keeps counting pictures from `snapshotRevision`, so its
+    /// card shows the thumbnail it had, never an older one.
+    static func restoreArchivedInBackground(
+        _ entry: ArchivedTab, snapshotRevision: Int?,
+        then finish: @escaping @MainActor (Tab?) -> Void
+    ) {
+        let (source, destination) = (TabArchive.shared.directory, directory)
         queue.async {
-            let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? []
-            for name in names where name.hasPrefix(id.uuidString + ".") {
-                try? FileManager.default.removeItem(at: directory.appending(path: name))
+            let copied = (try? copyFiles(of: [entry.id], from: source, to: destination)) != nil
+            // Until the tab is back in a save, no save may delete these.
+            if copied { heldFiles.insert(entry.id) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    finish(copied ? restoredTab(entry.tab, snapshotRevision: snapshotRevision) : nil)
+                }
             }
         }
-        return entries
+    }
+
+    /// Undo didn't take the tab back after all; its files can go.
+    static func releaseFiles(of id: UUID) {
+        queue.async { heldFiles.remove(id) }
+    }
+
+    /// Forgets an archived tab without waiting for the disk. The list is
+    /// written on `queue`, after any list an archiving queued earlier.
+    static func removeArchivedInBackground(_ id: UUID, list: [ArchivedTab]) {
+        queue.async {
+            // Undo's tab must be in a saved session before the archive lets
+            // go of it. If that failed, the archive keeps it (startup prefers
+            // the archive). If the list can't be written it still names the
+            // tab, so its files must stay.
+            guard !sessionWriteFailed else { return }
+            if (try? TabArchive.shared.save(list)) != nil { removeArchivedFiles(of: id) }
+        }
+    }
+
+    /// Forgets an archived tab, now that the archive is `list` without it.
+    static func removeArchived(_ id: UUID, list: [ArchivedTab]) throws {
+        queue.sync {}
+        try TabArchive.shared.save(list)
+        queue.async { removeArchivedFiles(of: id) }
+    }
+
+    nonisolated private static func removeArchivedFiles(of id: UUID) {
+        let directory = TabArchive.shared.directory
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? []
+        for name in names where name.hasPrefix(id.uuidString + ".") {
+            try? FileManager.default.removeItem(at: directory.appending(path: name))
+        }
     }
 
     nonisolated private static func copyFiles(of ids: Set<UUID>, from source: URL, to destination: URL) throws {
@@ -375,17 +445,6 @@ enum TabPersistence {
                 try FileManager.default.removeItem(at: target)
             }
             try FileManager.default.copyItem(at: source.appending(path: name), to: target)
-        }
-    }
-
-    nonisolated private static func moveFiles(of ids: Set<UUID>, from source: URL, to destination: URL) {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: source.path(percentEncoded: false))) ?? []
-        for name in names {
-            let stem = String(name.split(separator: ".", maxSplits: 1).first ?? "")
-            guard let id = UUID(uuidString: stem), ids.contains(id) else { continue }
-            let target = destination.appending(path: name)
-            try? FileManager.default.removeItem(at: target)
-            try? FileManager.default.moveItem(at: source.appending(path: name), to: target)
         }
     }
 

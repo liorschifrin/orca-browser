@@ -12,8 +12,8 @@ A fast, gesture-driven web browser for iPhone, built with SwiftUI and WebKit. In
 - **Ad, tracker and cookie banner blocking** – native WebKit content rules built from AdGuard filters, with per-site controls and blocked counts in the site menu. Pages locked by a hidden banner are unlocked so they still scroll. Where a consent banner offers a plain reject (Fides, OneTrust, Sourcepoint and a few others), it is rejected for you.
 - **Clipboard History** – built right into the app
 - **Quick search** - One tap to search clipboard contents
+- **Tab archive** – closed tabs and tabs archived for inactivity stay in one searchable archive, with a filter for each kind. Undo a recent close from the tab switcher. Blank and incognito tabs are never archived.
 - **Incognito tabs / window** - private tabs among your normal ones, or a separate window, each with its own throwaway storage.
-- **Auto tab archive**
 
 ### Site specific features
 - **YouTube**

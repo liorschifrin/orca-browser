@@ -84,6 +84,8 @@ struct BrowserView: View {
                     barMix: $barMix,
                     reloadTrigger: switcherReloadTrigger,
                     onSelect: { tab in
+                        // Undo may have replaced this (blank) card meanwhile.
+                        guard let tab = store.tabs.first(where: { $0.id == tab.id }) ?? store.selectedTab else { return }
                         store.select(tab)
                         closeSwitcher()
                         // Opening the window's empty tab goes on to a new search.
@@ -302,6 +304,7 @@ struct BrowserView: View {
         .onChange(of: settings.blockTrackers) { ContentBlocker.shared.settingsChanged() }
         .onChange(of: settings.blockCookieBanners) { ContentBlocker.shared.settingsChanged() }
         .onChange(of: settings.autoArchiveTabs) { archiveInactiveTabs() }
+        .onChange(of: store.reopenedCount) { if isSwitching { switcherReloadTrigger += 1 } }
         .onChange(of: settings.autoArchiveDays) { archiveInactiveTabs() }
         .sheet(isPresented: $isShowingArchive, onDismiss: {
             switcherReloadTrigger += 1
@@ -658,6 +661,17 @@ struct BrowserView: View {
                     // where the browser bar's is. No padding of its own.
                     .opacity(barMix)
                     .allowsHitTesting(barMix > 0.5)
+
+                    Group {
+                        if store.space == .normal, !store.recentlyClosed.isEmpty {
+                            UndoCloseButton(action: undoClose)
+                                .padding(.bottom, barHeight + 8)
+                                .transition(.scale(scale: 0.8).combined(with: .opacity))
+                        }
+                    }
+                    .animation(.spring(duration: 0.3), value: store.recentlyClosed.isEmpty)
+                    .opacity(barMix)
+                    .allowsHitTesting(barMix > 0.5)
                 }
             }
             // Anchor both bars to the bottom of the available screen.
@@ -821,6 +835,13 @@ struct BrowserView: View {
         if isSwitching { switcherReloadTrigger += 1 }
     }
 
+    /// The switcher shows a copy of the tabs; have it pick up the one back.
+    private func undoClose() {
+        store.undoClose {
+            if isSwitching { switcherReloadTrigger += 1 }
+        }
+    }
+
     private func closeTab(_ tab: Tab) {
         // The switcher owns the close/reflow animation for both its local
         // card list and the store; avoid a second, longer nested spring.
@@ -831,8 +852,12 @@ struct BrowserView: View {
             incognitoSpaceChanged()
             return
         }
-        // Closed the very last tab: go back to the "start fresh" state.
-        if replacedWithBlank {
+        // Closed the very last tab: go back to the "start fresh" state,
+        // unless Undo can bring it back. Then the switcher stays, with its
+        // Undo button, showing the new blank tab.
+        if replacedWithBlank, store.space == .normal, !store.recentlyClosed.isEmpty {
+            switcherReloadTrigger += 1
+        } else if replacedWithBlank {
             closeSwitcher()
             openSearch()
         }
