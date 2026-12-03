@@ -78,10 +78,10 @@ struct ErrorView: View {
         case .offline:
             error.retriesSafely
                 ? "This page will load when you’re back online."
-                : "The form wasn’t sent. Try again once you’re back online."
+                : "The form may not have been sent. Once you’re back online, check before sending it again."
         case .noInternet:
             "Connected to \(network.connection.name ?? "a network"), but it isn’t reaching the internet. "
-                + (error.retriesSafely ? "This page will load when it does." : "The form wasn’t sent.")
+                + (error.retriesSafely ? "This page will load when it does." : "The form may not have been sent; check before sending it again.")
         case .needsSignIn:
             "This Wi‑Fi network wants you to sign in before it reaches the internet."
         case .online:

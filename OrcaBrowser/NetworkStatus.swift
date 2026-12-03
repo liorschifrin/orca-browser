@@ -90,15 +90,15 @@ final class NetworkStatus {
         // it a moment later, after the reconnect retry ran. Retry them too,
         // in one pass for failures that arrive together. The window ends the
         // retries, so a page that keeps failing isn't retried forever.
-        if let reconnectedAt, Date.now.timeIntervalSince(reconnectedAt) < Self.lateFailureWindow {
-            guard lateRetryTask == nil else { return }
+        // The failure may also be new (a sign-in network), so check as well.
+        if let reconnectedAt, Date.now.timeIntervalSince(reconnectedAt) < Self.lateFailureWindow,
+           lateRetryTask == nil {
             lateRetryTask = Task {
                 try? await Task.sleep(for: .seconds(1))
                 lateRetryTask = nil
                 guard !Task.isCancelled, state == .online else { return }
                 onReconnect?()
             }
-            return
         }
         guard checkTask == nil else { return }
         startChecking()
@@ -162,7 +162,7 @@ final class NetworkStatus {
         // follow. The redirect itself is the answer.
         if let (data, response) = try? await session.data(from: Self.signInURL, delegate: NoRedirects()),
            let status = (response as? HTTPURLResponse)?.statusCode {
-            if status == 200, String(decoding: data, as: UTF8.self).contains("Success") { return .online }
+            if status == 200, Self.isAppleSuccessPage(data) { return .online }
             // Anything else in place of Apple's page is a sign-in page, or a
             // network that blocks plain http (a work proxy) while the rest
             // of the internet works. A sign-in network blocks https too.
@@ -172,6 +172,14 @@ final class NetworkStatus {
         }
         // No answer, or an error status.
         return await reachesSecurely() ? .online : .noInternet
+    }
+
+    /// Apple's page exactly, not a sign-in page that happens to say "Success".
+    static func isAppleSuccessPage(_ data: Data) -> Bool {
+        let page = String(decoding: data, as: UTF8.self)
+            .filter { !$0.isWhitespace }
+            .lowercased()
+        return page == "<html><head><title>success</title></head><body>success</body></html>"
     }
 
     private func reachesSecurely() async -> Bool {

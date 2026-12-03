@@ -24,4 +24,11 @@ final class NetworkStatusTests: XCTestCase {
         XCTAssertFalse(URLError.Code.fileDoesNotExist.isConnectionProblem)
         XCTAssertFalse(URLError.Code.cancelled.isConnectionProblem)
     }
+
+    func testOnlyApplesSuccessPageCountsAsOnline() {
+        let apple = "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>\n"
+        XCTAssertTrue(NetworkStatus.isAppleSuccessPage(Data(apple.utf8)))
+        let portal = "<html><body>Success! You're connected. Sign in to continue.</body></html>"
+        XCTAssertFalse(NetworkStatus.isAppleSuccessPage(Data(portal.utf8)))
+    }
 }
