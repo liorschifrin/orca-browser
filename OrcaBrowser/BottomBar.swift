@@ -245,6 +245,8 @@ private struct NetworkBadge: View {
     private func capsule(@ViewBuilder _ content: () -> some View) -> some View {
         content()
             .font(.caption2.weight(.semibold))
+            // Past this the icon outgrows the pill's fixed height.
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .lineLimit(1)
             .padding(.horizontal, 8)
             .frame(height: 24)
