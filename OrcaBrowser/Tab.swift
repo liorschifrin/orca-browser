@@ -774,6 +774,7 @@ final class Tab: Identifiable {
     }
 
     func pageDidFinish() {
+        NetworkStatus.shared.pageDidLoad()
         if isRestoring {
             restoreNavigationFinished = true
             finishRestoringIfVisible()

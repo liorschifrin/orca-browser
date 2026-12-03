@@ -47,9 +47,13 @@ final class NetworkStatus {
     /// reachable, and sign-in networks replace it with their own page.
     /// Opening it in a tab brings up that sign-in page.
     static let signInURL = URL(string: "http://captive.apple.com/hotspot-detect.html")!
+    /// The same check over https, for networks that block the plain one.
+    private static let secureCheckURL = URL(string: "https://www.apple.com/library/test/success.html")!
 
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private var checkTask: Task<Void, Never>?
+    /// When the internet last came back, until a late failure has used it.
+    @ObservationIgnored private var reconnectedAt: Date?
     @ObservationIgnored private let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -80,8 +84,27 @@ final class NetworkStatus {
     /// A page failed for a connection reason. If the network looks fine, find
     /// out whether the internet is actually reachable.
     func pageFailedToConnect() {
-        guard state == .online, connection != .unavailable, checkTask == nil else { return }
+        guard state == .online, connection != .unavailable else { return }
+        // A page that was already failing when the network came back reports
+        // it a moment later, after the reconnect retry ran. Retry once more.
+        if let reconnectedAt, Date.now.timeIntervalSince(reconnectedAt) < Self.lateFailureWindow {
+            self.reconnectedAt = nil
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                onReconnect?()
+            }
+            return
+        }
+        guard checkTask == nil else { return }
         startChecking()
+    }
+
+    private static let lateFailureWindow: TimeInterval = 10
+
+    /// A page finished loading, so the internet may be back: check now rather
+    /// than at the next scheduled check.
+    func pageDidLoad() {
+        recheck()
     }
 
     /// Checks again now, instead of at the next scheduled check.
@@ -126,23 +149,36 @@ final class NetworkStatus {
     }
 
     private func check() async -> State {
-        do {
-            // A sign-in network often answers with a redirect to its own
-            // http page, which the app's security settings wouldn't let this
-            // request follow. The redirect itself is the answer.
-            let (data, response) = try await session.data(from: Self.signInURL, delegate: NoRedirects())
-            let isSuccess = (response as? HTTPURLResponse)?.statusCode == 200
-                && String(decoding: data, as: UTF8.self).contains("Success")
-            return isSuccess ? .online : .needsSignIn
-        } catch {
-            return .noInternet
+        // A sign-in network often answers with a redirect to its own http
+        // page, which the app's security settings wouldn't let this request
+        // follow. The redirect itself is the answer.
+        if let (data, response) = try? await session.data(from: Self.signInURL, delegate: NoRedirects()),
+           let status = (response as? HTTPURLResponse)?.statusCode {
+            if status == 200 {
+                // A sign-in network shows its own page in place of Apple's.
+                return String(decoding: data, as: UTF8.self).contains("Success") ? .online : .needsSignIn
+            }
+            if (300..<400).contains(status) { return .needsSignIn }
         }
+        // No answer, or an error status: some networks block plain http
+        // (a work proxy) while the rest of the internet works.
+        return await reachesSecurely() ? .online : .noInternet
+    }
+
+    private func reachesSecurely() async -> Bool {
+        var request = URLRequest(url: Self.secureCheckURL)
+        request.httpMethod = "HEAD"
+        guard let (_, response) = try? await session.data(for: request) else { return false }
+        return response is HTTPURLResponse
     }
 
     private func set(_ newState: State) {
         let wasUnreachable = state != .online
         state = newState
-        if wasUnreachable, newState == .online { onReconnect?() }
+        if wasUnreachable, newState == .online {
+            reconnectedAt = .now
+            onReconnect?()
+        }
     }
 }
 
