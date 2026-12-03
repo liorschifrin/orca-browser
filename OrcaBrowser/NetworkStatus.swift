@@ -61,6 +61,9 @@ final class NetworkStatus {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         configuration.timeoutIntervalForRequest = 6
+        // The request timeout only covers silence; this ends a page that
+        // keeps trickling in.
+        configuration.timeoutIntervalForResource = 8
         configuration.waitsForConnectivity = false
         return URLSession(configuration: configuration)
     }()

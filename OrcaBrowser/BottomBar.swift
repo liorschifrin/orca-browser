@@ -35,7 +35,7 @@ struct BottomBar: View {
                 HStack(spacing: 12) {
                     TabSwitcherButton(count: tabCount, action: onShowTabs)
 
-                    NetworkBadge(onSignIn: onNetworkSignIn)
+                    NetworkBadge(maxWidth: networkBadgeRoom, onSignIn: onNetworkSignIn)
 
                     #if DEBUG
                     // The network badge takes this spot while it shows.
@@ -91,6 +91,14 @@ struct BottomBar: View {
                 },
             including: showHistory ? .subviews : .all
         )
+    }
+
+    /// Room between the tabs button and the + button, so the badge never
+    /// reaches under +, which owns touches in its capsule.
+    private var networkBadgeRoom: CGFloat? {
+        guard plusButtonFrame != .zero else { return nil }
+        // The row's side padding, the tabs button, and the row's spacing.
+        return max(0, plusButtonFrame.minX - 20 - 44 - 12 - 8)
     }
 
     /// Follows the debug settings switch. Release builds have no switch, so a
@@ -190,6 +198,8 @@ struct BottomBar: View {
 /// Wi-Fi network that wants a sign-in, tapping it opens the sign-in page;
 /// with no internet, it checks again.
 private struct NetworkBadge: View {
+    /// With large text the words don't fit, and only the icon shows.
+    let maxWidth: CGFloat?
     let onSignIn: () -> Void
     private let network = NetworkStatus.shared
 
@@ -219,16 +229,27 @@ private struct NetworkBadge: View {
     }
 
     private func label(_ text: String, systemName: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: systemName)
-            Text(text)
+        ViewThatFits(in: .horizontal) {
+            capsule {
+                HStack(spacing: 4) {
+                    Image(systemName: systemName)
+                    Text(text)
+                }
+            }
+            capsule { Image(systemName: systemName) }
         }
-        .font(.caption2.weight(.semibold))
-        .lineLimit(1)
-        .fixedSize()
-        .padding(.horizontal, 8)
-        .frame(height: 24)
-        .background(.thinMaterial, in: .capsule)
+        .frame(maxWidth: maxWidth, alignment: .leading)
+        .accessibilityLabel(text)
+    }
+
+    private func capsule(@ViewBuilder _ content: () -> some View) -> some View {
+        content()
+            .font(.caption2.weight(.semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(.thinMaterial, in: .capsule)
+            .fixedSize()
     }
 }
 
