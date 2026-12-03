@@ -114,10 +114,12 @@ enum TabPersistence {
         return names.filter { $0.hasPrefix("\(id.uuidString).offline-") }.map { directory.appending(path: $0) }
     }
 
-    /// Every tab's Save Offline pages, open tabs' and closed-all tabs'.
+    /// Every tab's Save Offline pages: open tabs', closed-all tabs' and
+    /// archived tabs'.
     nonisolated static func allKeptOfflineFiles() -> [URL] {
         let closed = URL.applicationSupportDirectory.appending(path: "ClosedTabs", directoryHint: .isDirectory)
-        return [directory, closed].flatMap { folder in
+        let archived = URL.applicationSupportDirectory.appending(path: "ArchivedTabs", directoryHint: .isDirectory)
+        return [directory, closed, archived].flatMap { folder in
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
             return names.filter { $0.contains(".offline-") }.map { folder.appending(path: $0) }
         }

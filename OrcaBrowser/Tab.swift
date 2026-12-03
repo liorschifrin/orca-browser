@@ -925,6 +925,8 @@ final class Tab: Identifiable {
     /// The first bytes of a new page arrived, i.e. the old page is about to
     /// be replaced. A good moment to drop any old error.
     func pageDidCommit(_ navigation: WKNavigation?) {
+        // A page arrived: a saved copy still being read is out of date.
+        if pendingOfflineCopy?.navigation !== navigation { offlineTask?.cancel() }
         if let pending = pendingOfflineCopy, pending.navigation === navigation {
             offlineCopy = pending.copy
             offlineBackup = pending.backup
@@ -1068,12 +1070,25 @@ final class Tab: Identifiable {
         restoreFinishTask = nil
         endRestoring()
         if let pending = pendingOfflineCopy, pending.navigation === navigation {
-            // The saved copy itself wouldn't load, so it's no use.
+            // The saved copy itself wouldn't load, so it's no use. Show the
+            // text saved with it instead, if there is some.
             pendingOfflineCopy = nil
             OfflinePages.shared.discard(pending.file)
+            if let backup = pending.backup, let view = webView, let url = pending.error.failedURL {
+                offlineLoadURL = url
+                let page = OfflinePages.textPage(title: backup.title, text: backup.text)
+                if let next = view.loadHTMLString(page, baseURL: url) {
+                    let copy = OfflinePages.Copy(savedAt: backup.savedAt, isTextOnly: true)
+                    pendingOfflineCopy = (next, copy, nil, pending.file, pending.error)
+                    return
+                }
+            }
             loadError = pending.error
             return
         }
+        // A newer failure: a saved copy still being read for an older one
+        // mustn't show over its outcome.
+        offlineTask?.cancel()
         let failedURL = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL
         let error = LoadError(
             message: nsError.localizedDescription,
