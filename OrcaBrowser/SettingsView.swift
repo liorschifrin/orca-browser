@@ -207,7 +207,7 @@ private struct OfflinePagesSection: View {
         } header: {
             Text("Offline pages")
         } footer: {
-            Text("Keeps a copy of each page you open, shown when it can’t load because you have no connection. Full pages use up to \(OfflinePages.archiveBudget.formatted(.byteCount(style: .file))), plus a text-only copy of each in up to \(OfflinePages.textBudget.formatted(.byteCount(style: .file))) more; the oldest go first. Incognito pages are never saved, and clearing history deletes the copies of those pages. Pages kept with Save Offline count toward the space used, and are deleted here too; those tabs keep saving the pages they show next.")
+            Text("Keeps a copy of each page you open, shown when it can’t load because you have no connection. Full pages use up to \(OfflinePages.archiveBudget.formatted(.byteCount(style: .file))), plus a text-only copy of each in up to \(OfflinePages.textBudget.formatted(.byteCount(style: .file))) more; the oldest go first. Incognito pages are never saved, and clearing history deletes the copies of those pages (but not pages a tab keeps with Save Offline). Pages kept with Save Offline count toward the space used, and are deleted here too; those tabs keep saving the pages they show next.")
         }
         .task { spaceUsed = await OfflinePages.shared.spaceUsed() }
     }

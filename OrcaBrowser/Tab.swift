@@ -1086,6 +1086,9 @@ final class Tab: Identifiable {
             loadError = pending.error
             return
         }
+        // A saved copy that's showing failed afterwards: it stays, rather
+        // than being loaded again in its own place.
+        if !beforeCommit, offlineCopy != nil { return }
         // A newer failure: a saved copy still being read for an older one
         // mustn't show over its outcome.
         offlineTask?.cancel()

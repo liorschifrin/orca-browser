@@ -210,9 +210,13 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     /// Notes whether the page asked not to be stored, which keeps it out of
     /// the copies saved for offline.
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        // A frame in the page counts too: its content is in the saved copy.
+        let cacheControl = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Cache-Control") ?? ""
+        let forbids = cacheControl.lowercased().contains("no-store")
         if response.isForMainFrame {
-            let cacheControl = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Cache-Control") ?? ""
-            tab?.pageForbidsStorage = cacheControl.lowercased().contains("no-store")
+            tab?.pageForbidsStorage = forbids
+        } else if forbids {
+            tab?.pageForbidsStorage = true
         }
         decisionHandler(.allow)
     }

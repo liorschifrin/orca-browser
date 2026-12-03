@@ -265,6 +265,9 @@ final class HistoryStore {
     /// Deletes everything visited at or after `date`; nil clears all of it.
     func clear(since date: Date?) {
         if let date {
+            // Copies of these pages go too, even ones saved before `date`.
+            let entries = (try? context.fetch(FetchDescriptor<HistoryEntry>(predicate: #Predicate { $0.lastVisited >= date }))) ?? []
+            OfflinePages.shared.remove(entries.compactMap(\.url))
             try? context.delete(model: HistoryEntry.self, where: #Predicate { $0.lastVisited >= date })
         } else {
             try? context.delete(model: HistoryEntry.self)
