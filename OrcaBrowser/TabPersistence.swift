@@ -11,6 +11,7 @@ nonisolated struct SavedTab: Codable, Sendable {
     var searchProviderID: String? = nil
     var peek: SavedPeek? = nil
     var lastOpenedAt: Date? = nil
+    var keepsOffline: Bool? = nil
 }
 
 nonisolated struct SavedPeek: Codable, Sendable {
@@ -35,6 +36,7 @@ nonisolated private struct SavedSession: Codable, Sendable {
 ///     Tabs/<id>.peek.jpg    the held link's page picture
 ///     Tabs/<id>.jpg         the card's picture
 ///     Tabs/<id>.png         the site's icon
+///     Tabs/<id>.offline-*   pages saved with Save Offline (see `OfflinePages`)
 ///
 /// Blank tabs aren't saved; there's nothing in them to keep.
 /// Closed-all tabs go to a second folder, ClosedTabs, laid out the same way.
@@ -100,6 +102,29 @@ enum TabPersistence {
         case png(UIImage, URL)
     }
 
+    /// Where a tab saved with Save Offline keeps a page. Filed under the tab,
+    /// so its copies go wherever the tab's files go, and are deleted with them
+    /// when it's closed.
+    nonisolated static func keptOfflineFile(for id: UUID, _ name: String) -> URL {
+        directory.appending(path: "\(id.uuidString).offline-\(name)")
+    }
+
+    nonisolated static func keptOfflineFiles(for id: UUID) -> [URL] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? []
+        return names.filter { $0.hasPrefix("\(id.uuidString).offline-") }.map { directory.appending(path: $0) }
+    }
+
+    /// Every tab's Save Offline pages: open tabs', closed-all tabs' and
+    /// archived tabs'.
+    nonisolated static func allKeptOfflineFiles() -> [URL] {
+        let closed = URL.applicationSupportDirectory.appending(path: "ClosedTabs", directoryHint: .isDirectory)
+        let archived = URL.applicationSupportDirectory.appending(path: "ArchivedTabs", directoryHint: .isDirectory)
+        return [directory, closed, archived].flatMap { folder in
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
+            return names.filter { $0.contains(".offline-") }.map { folder.appending(path: $0) }
+        }
+    }
+
     private static func file(_ id: UUID, _ ext: String) -> URL {
         directory.appending(path: "\(id.uuidString).\(ext)")
     }
@@ -120,7 +145,8 @@ enum TabPersistence {
             searchText: tab.searchText,
             searchProviderID: tab.searchProviderID,
             peek: tab.peek.map { SavedPeek(url: $0.url, currentURL: $0.tab.url, title: $0.tab.title) },
-            lastOpenedAt: tab.lastOpenedAt
+            lastOpenedAt: tab.lastOpenedAt,
+            keepsOffline: tab.keepsOffline ? true : nil
         )
     }
 

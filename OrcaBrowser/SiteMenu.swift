@@ -185,6 +185,28 @@ struct SiteMenu: View {
                 }
                 .buttonStyle(.plain)
             }
+
+            // Incognito tabs never write pages to disk.
+            if !target.tab.isIncognito, let url = target.tab.url, OfflinePages.isSaveable(url) {
+                let keeps = target.tab.keepsOffline
+                Button {
+                    target.tab.setKeepsOffline(!keeps)
+                } label: {
+                    Label(keeps ? "Saved Offline" : "Save Offline",
+                          systemImage: keeps ? "checkmark.circle.fill" : "arrow.down.circle")
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .background(.thinMaterial, in: .rect(cornerRadius: 14))
+                        .contentShape(.rect(cornerRadius: 14))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(keeps ? "Stops keeping this tab’s pages" : "Keeps this tab’s pages until you close it")
+
+                Text(keeps
+                     ? "This tab’s pages are kept on your phone until you close it. Tap to stop and delete them."
+                     : "Keeps this tab’s pages on your phone until you close it, to read without a connection.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal, 20)
         .padding(.top, 28)

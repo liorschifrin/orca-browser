@@ -33,7 +33,7 @@ struct ContentBlockerTests {
         tab.countBlocked(.trackers, url: URL(string: "https://track.example/p.gif")!)
         #expect(tab.adsBlocked == 2)
         #expect(tab.trackersBlocked == 1)
-        tab.pageDidCommit()
+        tab.pageDidCommit(nil)
         tab.countBlocked(.ads, url: ad)
         #expect(tab.adsBlocked == 1)
     }

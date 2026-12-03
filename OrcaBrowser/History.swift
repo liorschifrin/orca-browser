@@ -247,9 +247,15 @@ final class HistoryStore {
     func commitHidden() {
         commitTask?.cancel()
         guard !hiddenIDs.isEmpty else { return }
+        var urls: [URL] = []
         for id in hiddenIDs {
-            if let entry = context.model(for: id) as? HistoryEntry { context.delete(entry) }
+            if let entry = context.model(for: id) as? HistoryEntry {
+                if let url = entry.url { urls.append(url) }
+                context.delete(entry)
+            }
         }
+        // Saved copies of those pages go with them.
+        OfflinePages.shared.remove(urls)
         hiddenIDs = []
         try? context.save()
         removeUnusedIcons()
@@ -259,10 +265,14 @@ final class HistoryStore {
     /// Deletes everything visited at or after `date`; nil clears all of it.
     func clear(since date: Date?) {
         if let date {
+            // Copies of these pages go too, even ones saved before `date`.
+            let entries = (try? context.fetch(FetchDescriptor<HistoryEntry>(predicate: #Predicate { $0.lastVisited >= date }))) ?? []
+            OfflinePages.shared.remove(entries.compactMap(\.url))
             try? context.delete(model: HistoryEntry.self, where: #Predicate { $0.lastVisited >= date })
         } else {
             try? context.delete(model: HistoryEntry.self)
         }
+        OfflinePages.shared.remove(savedSince: date)
         removeUnusedIcons()
         save()
     }
