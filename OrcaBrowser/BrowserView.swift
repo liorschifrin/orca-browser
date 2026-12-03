@@ -627,7 +627,7 @@ struct BrowserView: View {
 
                     Group {
                         if store.space == .normal, !store.recentlyClosed.isEmpty {
-                            UndoCloseButton(action: store.undoClose)
+                            UndoCloseButton(action: undoClose)
                                 .padding(.bottom, barHeight + 8)
                                 .transition(.scale(scale: 0.8).combined(with: .opacity))
                         }
@@ -795,6 +795,12 @@ struct BrowserView: View {
     /// The tabs shown are now the other space's.
     private func incognitoSpaceChanged() {
         searchIsIncognito = store.selectedTab?.isIncognito ?? false
+        if isSwitching { switcherReloadTrigger += 1 }
+    }
+
+    /// The switcher shows a copy of the tabs; have it pick up the one back.
+    private func undoClose() {
+        store.undoClose()
         if isSwitching { switcherReloadTrigger += 1 }
     }
 

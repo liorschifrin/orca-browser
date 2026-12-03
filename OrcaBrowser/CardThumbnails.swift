@@ -29,7 +29,11 @@ final class CardThumbnails {
     private init() {}
 
     private static func key(_ tab: Tab) -> String {
-        "\(tab.id.uuidString)#\(tab.snapshotRevision)"
+        key(tab.id, tab.snapshotRevision)
+    }
+
+    private static func key(_ id: UUID, _ revision: Int) -> String {
+        "\(id.uuidString)#\(revision)"
     }
 
     /// The thumbnail, if it's ready now.
@@ -68,6 +72,14 @@ final class CardThumbnails {
             cache.setObject(image, forKey: key as NSString, cost: Self.cost(of: image))
         }
         return image
+    }
+
+    /// A tab coming back (Undo) gets a fresh picture revision; its old
+    /// thumbnail is still the right one.
+    func carry(_ id: UUID, from oldRevision: Int, to newRevision: Int) {
+        guard oldRevision != newRevision,
+              let image = cache.object(forKey: Self.key(id, oldRevision) as NSString) else { return }
+        cache.setObject(image, forKey: Self.key(id, newRevision) as NSString, cost: Self.cost(of: image))
     }
 
     func removeAll() {

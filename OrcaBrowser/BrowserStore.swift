@@ -49,6 +49,9 @@ final class BrowserStore {
     /// brings back. Forgotten `undoWindow` after the latest close.
     private(set) var recentlyClosed: [ArchivedTab.ID] = []
     @ObservationIgnored private var undoExpiry: Task<Void, Never>?
+    /// The picture revision each just-closed tab had, so its card can reuse
+    /// the thumbnail it showed instead of decoding the picture again.
+    @ObservationIgnored private var closedPictureRevisions: [ArchivedTab.ID: Int] = [:]
     static let undoWindow = Duration.seconds(10)
 
     /// Counts up every time a tab becomes the current one. Each tab remembers
@@ -286,6 +289,10 @@ final class BrowserStore {
             let blanks = tabs.filter(\.isBlank)
             let replacingBlank = blanks.count == tabs.count
             guard (try? restoreArchived(entry, inBackground: !replacingBlank)) != nil else { return }
+            if let revision = closedPictureRevisions.removeValue(forKey: id),
+               let restored = tabs.first(where: { $0.id == id }) {
+                CardThumbnails.shared.carry(id, from: revision, to: restored.snapshotRevision)
+            }
             if replacingBlank {
                 tabs.removeAll { $0.isBlank }
                 for blank in blanks { blank.teardown() }
@@ -304,6 +311,7 @@ final class BrowserStore {
             try? await Task.sleep(for: Self.undoWindow)
             guard !Task.isCancelled else { return }
             self?.recentlyClosed = []
+            self?.closedPictureRevisions = [:]
         }
     }
 
@@ -509,6 +517,7 @@ final class BrowserStore {
         let entry = TabPersistence.archivedEntry(for: tab, at: .now, reason: .closed)
         archivedTabs = archivedTabs.filter { $0.id != entry.id } + [entry]
         TabPersistence.archiveInBackground([tab], among: normalTabs, selectedID: normalSelectedID, list: archivedTabs)
+        closedPictureRevisions[entry.id] = tab.snapshotRevision
         closedForUndo(entry.id)
     }
 
