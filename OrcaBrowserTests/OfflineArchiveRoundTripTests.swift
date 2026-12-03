@@ -139,13 +139,14 @@ struct OfflineArchiveRoundTripTests {
             NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet,
                     userInfo: [NSURLErrorFailingURLErrorKey: failed])
         }
-        // A link to a page with no copy.
-        tab.pageDidFail(offline(URL(string: "https://orca-offline-test.invalid/other")!), navigation: nil, beforeCommit: true)
+        // Reloading the page itself: it stays, without loading the copy again.
+        tab.pageDidFail(offline(url), navigation: nil, beforeCommit: true)
         #expect(tab.loadError == nil)
         #expect(tab.showsNoConnection)
         #expect(tab.offlineCopy != nil)
-        // Reloading the page itself.
-        tab.pageDidFail(offline(url), navigation: nil, beforeCommit: true)
+        #expect(tab.isLoading == false)
+        // A link to a page with no copy.
+        tab.pageDidFail(offline(URL(string: "https://orca-offline-test.invalid/other")!), navigation: nil, beforeCommit: true)
         #expect(tab.loadError == nil)
         #expect(tab.offlineCopy != nil)
         let text = try await tab.webView?.evaluateJavaScript("document.body.innerText") as? String

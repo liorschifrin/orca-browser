@@ -136,6 +136,12 @@ final class Tab: Identifiable {
     /// The page showing asked not to be stored (`Cache-Control: no-store`),
     /// so it isn't saved for offline unless Save Offline is on.
     @ObservationIgnored var pageForbidsStorage = false
+    /// The tab's history entries that are saved copies, so going Back or
+    /// Forward to one still shows it as a copy.
+    @ObservationIgnored private var offlineItems: [(item: WKBackForwardListItem, copy: OfflinePages.Copy)] = []
+    /// The address of the saved copy showing. A copy may have no history
+    /// entry of its own, so this says what page is on screen.
+    @ObservationIgnored private var offlineCopyURL: URL?
     /// The text saved with the full copy showing, to fall back on.
     @ObservationIgnored private var offlineBackup: OfflinePages.Backup?
     /// A page you went to (or reloaded) couldn't load for lack of a
@@ -512,6 +518,12 @@ final class Tab: Identifiable {
         loadError = nil
         offlineTask?.cancel()
         pendingOfflineCopy = nil
+        // Loading the address of the saved copy showing asks for the real
+        // page, which WebKit may put in the same history entry.
+        if let item = webView?.backForwardList.currentItem,
+           OfflinePages.key(for: item.url) == OfflinePages.key(for: url) {
+            offlineItems.removeAll { $0.item === item }
+        }
         InteractionBudget.shared.interacted()
         restoreLoadTask?.cancel()
         isReadingInteractionState = false
@@ -681,6 +693,8 @@ final class Tab: Identifiable {
         pendingOfflineCopy = nil
         offlineCopy = nil
         offlineBackup = nil
+        offlineItems = []
+        offlineCopyURL = nil
         metadataTask?.cancel()
         sponsorTask?.cancel()
         sponsorTaskVideoID = nil
@@ -845,7 +859,11 @@ final class Tab: Identifiable {
             _ = try? await view.callAsyncJavaScript(
                 OfflinePages.replaceDocumentScript, arguments: ["html": html], contentWorld: .defaultClient
             )
-            offlineCopy = OfflinePages.Copy(savedAt: backup.savedAt, isTextOnly: true)
+            let copy = OfflinePages.Copy(savedAt: backup.savedAt, isTextOnly: true)
+            offlineCopy = copy
+            if let item = view.backForwardList.currentItem, let index = offlineItems.firstIndex(where: { $0.item === item }) {
+                offlineItems[index].copy = copy
+            }
         }
     }
 
@@ -927,11 +945,19 @@ final class Tab: Identifiable {
     func pageDidCommit(_ navigation: WKNavigation?) {
         // A page arrived: a saved copy still being read is out of date.
         if pendingOfflineCopy?.navigation !== navigation { offlineTask?.cancel() }
+        let item = webView?.backForwardList.currentItem
         if let pending = pendingOfflineCopy, pending.navigation === navigation {
             offlineCopy = pending.copy
             offlineBackup = pending.backup
+            offlineCopyURL = pending.error.failedURL
+            if let item {
+                offlineItems.removeAll { $0.item === item }
+                offlineItems.append((item, pending.copy))
+            }
         } else {
-            offlineCopy = nil
+            // Back or Forward to a saved copy is still that copy.
+            offlineCopy = item.flatMap { item in offlineItems.first { $0.item === item }?.copy }
+            offlineCopyURL = offlineCopy == nil ? nil : item?.url
             offlineBackup = nil
         }
         pendingOfflineCopy = nil
@@ -1100,7 +1126,7 @@ final class Tab: Identifiable {
         )
         // Reloading the page that's showing (or its saved copy) without a
         // connection leaves it as it is.
-        let showing = webView?.backForwardList.currentItem?.url
+        let showing = offlineCopyURL ?? webView?.backForwardList.currentItem?.url
         let isPageShowing = error.coversPage && failedURL.map { failed in
             showing.map { OfflinePages.key(for: $0) == OfflinePages.key(for: failed) } ?? false
         } ?? true

@@ -88,7 +88,7 @@ final class OfflinePages {
 
         let archive = await withCheckedContinuation { continuation in
             view.createWebArchiveData { continuation.resume(returning: try? $0.get()) }
-        }
+        }.flatMap { $0.count <= Self.largestArchive || tabID != nil ? $0 : nil }
         let page = (try? await view.evaluateJavaScript(Self.textScript)) as? [String]
         // The tab may have moved on to another page meanwhile, or the copies
         // been deleted. (Deletions run on `queue` after this write.)
@@ -143,7 +143,7 @@ final class OfflinePages {
     (function () {
       var root = document.querySelector('article') || document.querySelector('main, [role="main"]') || document.body;
       if (!root) { return null; }
-      return [document.title || '', root.innerText || ''];
+      return [document.title || '', (root.innerText || '').slice(0, 300000)];
     })()
     """
 
@@ -365,7 +365,7 @@ final class OfflinePages {
     nonisolated static func isOffline(_ error: NSError) -> Bool {
         guard error.domain == NSURLErrorDomain else { return false }
         return [
-            NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost,
+            NSURLErrorNotConnectedToInternet,
             NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff,
         ].contains(error.code)
     }
