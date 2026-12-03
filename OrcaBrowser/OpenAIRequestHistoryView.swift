@@ -19,7 +19,7 @@ struct OpenAIRequestHistoryView: View {
                     LabeledContent("Requests", value: log.requests.count.formatted())
                     LabeledContent("Estimated cost", value: log.totalCost.formattedAsDictationCost)
                 } footer: {
-                    Text("Costs are estimates from audio length and OpenAI's per-minute price for the model. Your OpenAI usage page has the real bill. Requests OpenAI refused cost nothing, and recordings you cancel before releasing aren't listed. Incognito never uses OpenAI. The newest \(OpenAIRequestLog.limit) are kept.")
+                    Text("Costs are estimates from audio length and OpenAI's per-minute price for the model. Your OpenAI usage page has the real bill. Requests OpenAI refused cost nothing; ones it was too slow to answer are counted, since they may still be billed, and recordings you cancel before releasing aren't listed. Incognito never uses OpenAI. The newest \(OpenAIRequestLog.limit) are kept.")
                 }
                 Section {
                     ForEach(log.requests) { request in

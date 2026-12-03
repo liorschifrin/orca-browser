@@ -405,6 +405,7 @@ struct BrowserView: View {
         // Every so often, unload tabs that have sat unused for a while.
         .task {
             PerformanceTrace.signposter.emitEvent("Browser shell mounted")
+            VoiceSearch.removeLeftoverRecordingsOnce()
             await store.restoreSession()
             if store.selectedTab?.isBlank == true, !isSearching { openSearch() }
             if isSwitching { switcherReloadTrigger += 1 }

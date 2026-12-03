@@ -78,6 +78,9 @@ final class OpenAILiveSession: LiveTranscribing {
                 return try await Self.transcript(from: socket, onPreview: onPreview)
             } catch {
                 let failure = Self.connectionError(error)
+                // Nothing more will be read, so stop sending audio to it. A
+                // fallback copy keeps being written on the device.
+                socket.cancel(with: .goingAway, reason: nil)
                 // After the commit, `finish` reports the error instead, and
                 // with a fallback it keeps recording rather than giving up.
                 if !Task.isCancelled, !isCommitted, !options.fallsBackToOnDevice { onError(failure) }
@@ -139,7 +142,7 @@ final class OpenAILiveSession: LiveTranscribing {
             try await socket.send(.string(#"{"type":"input_audio_buffer.commit"}"#))
             return try await results.value
         } catch {
-            if timedOut { throw VoiceSearchError.message("OpenAI didn't send the text back in time. It may still charge for the request.") }
+            if timedOut { throw VoiceSearchError.timedOut("OpenAI didn't send the text back in time. It may still charge for the request.") }
             throw Self.connectionError(error)
         }
     }

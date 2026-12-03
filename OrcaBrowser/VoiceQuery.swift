@@ -269,6 +269,9 @@ final class VoiceQuery {
         isCancelling = false
         awaitingFirstExit = true
         selectionFeedback.prepare()
+        // One recording at a time: dictation into a field ends, keeping its
+        // words for Insert, before voice search takes the microphone.
+        Dictation.shared.interrupt()
         isPresented = true
         speech.begin(provider: settings.voiceSearchProvider, dictation: settings.openAIDictation, isPrivate: isPrivate)
         if !speech.isBusy { isPresented = false }

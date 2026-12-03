@@ -37,8 +37,9 @@ extension OpenAIRequest {
             mode: mode,
             model: mode.model,
             audioSeconds: seconds,
-            // OpenAI doesn't charge for a request it refuses.
-            cost: error == nil ? mode.cost(seconds: seconds) : 0,
+            // OpenAI doesn't charge for a request it refuses, but one it was
+            // too slow to answer may still be billed, so it's counted.
+            cost: error == nil || error.map(VoiceSearchError.mayHaveBeenBilled) == true ? mode.cost(seconds: seconds) : 0,
             latency: latency,
             prompt: options.promptText ?? "",
             keywords: options.keywords,

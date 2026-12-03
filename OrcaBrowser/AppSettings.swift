@@ -315,9 +315,12 @@ final class AppSettings {
             rawValue: defaults.string(forKey: Self.voiceSearchProviderKey) ?? ""
         ) ?? .apple
         voiceSearchProvider = voiceProvider
-        textDictationProvider = VoiceSearchProvider(
+        let textProvider = VoiceSearchProvider(
             rawValue: defaults.string(forKey: Self.textDictationProviderKey) ?? ""
         ) ?? voiceProvider
+        textDictationProvider = textProvider
+        // Written once, so changing voice search later doesn't change it too.
+        defaults.set(textProvider.rawValue, forKey: Self.textDictationProviderKey)
         showDebugStats = defaults.object(forKey: Self.showDebugStatsKey) as? Bool ?? true
         showsArchiveButton = defaults.object(forKey: Self.showsArchiveButtonKey) as? Bool ?? true
     }

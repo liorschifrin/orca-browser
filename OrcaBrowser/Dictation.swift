@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import SwiftUI
 import UIKit
 
@@ -47,8 +48,12 @@ final class Dictation {
     /// The text field belongs to an incognito tab or window, so audio stays
     /// on the device.
     var isPrivate = false {
-        // Whatever was saved belongs to the other side.
-        didSet { if isPrivate != oldValue { savedText = nil } }
+        // Whatever was saved, or is being said, belongs to the other side.
+        didSet {
+            guard isPrivate != oldValue else { return }
+            savedText = nil
+            if speech.isBusy { cancel() }
+        }
     }
     /// What was said when the app was interrupted, waiting for "Insert".
     private(set) var savedText: String?
@@ -198,15 +203,18 @@ final class Dictation {
         keepsListening = false
         stopsOnRelease = false
         pressStarted = nil
+        let words = speech.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         switch speech.state {
+        case _ where isPrivate:
+            // Incognito keeps nothing, not even for Insert.
+            speech.cancel()
         case .idle, .preparing, .downloading:
             // Nothing has been said yet.
             speech.cancel()
-        case .recording where speech.hasLivePreview:
+        case .recording where speech.hasLivePreview && !words.isEmpty:
             // The words are already on hand.
-            let words = speech.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
             speech.cancel()
-            if !words.isEmpty { keep(words) }
+            keep(words)
         case .recording:
             // A recording is only transcribed after it ends: end it now and
             // let that finish in the background.
@@ -241,10 +249,14 @@ final class Dictation {
 
     /// Text that arrives after an interruption is offered rather than typed
     /// into whatever field happens to be around.
+    /// So does text whose field has lost the keyboard while it was being
+    /// transcribed: it's offered, not typed into the field tapped since.
     private func deliver(_ text: String, into target: UIResponder?) {
-        if wasInterrupted {
-            keep(text)
-        } else if !insert(text, into: target?.isFirstResponder == true ? target : Self.currentFirstResponder()) {
+        guard !wasInterrupted, let target, target.isFirstResponder else {
+            if !isPrivate { keep(text) }
+            return
+        }
+        if !insert(text, into: target) {
             speech.errorMessage = "Tap a text field first, then dictate."
         }
     }
@@ -587,13 +599,13 @@ private struct DictationLifecycle: ViewModifier {
             .onChange(of: scenePhase) {
                 if scenePhase == .background { dictation.interrupt() }
             }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.didBecomeInactiveNotification)) { notification in
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.didBecomeInactiveNotification).receive(on: DispatchQueue.main)) { notification in
                 if let context = notification.userInfo?[AVAudioSession.deactivationContextKey]
                     as? AVAudioSession.DeactivationContext, context.source == .system {
                     dictation.interrupt()
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { notification in
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: DispatchQueue.main)) { notification in
                 if notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
                     == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
                     dictation.interrupt()

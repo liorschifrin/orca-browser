@@ -395,7 +395,7 @@ final class VoiceSearch {
         do {
             return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
         } catch {
-            if timedOut { throw VoiceSearchError.message("OpenAI didn't answer in time. It may still charge for the request.") }
+            if timedOut { throw VoiceSearchError.timedOut("OpenAI didn't answer in time. It may still charge for the request.") }
             throw error
         }
     }
@@ -408,6 +408,19 @@ final class VoiceSearch {
             options: options, seconds: seconds, latency: Date().timeIntervalSince(released),
             transcript: transcript, error: error, fellBack: fellBack
         ))
+    }
+
+    /// Deletes recordings a quit or crash left behind, once per launch, so a
+    /// recording in progress later is never touched.
+    static func removeLeftoverRecordingsOnce() { _ = leftoverSweep }
+    private static let leftoverSweep: Void = removeLeftoverRecordings()
+
+    nonisolated static func removeLeftoverRecordings() {
+        let folder = FileManager.default.temporaryDirectory
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        for name in names where name.hasPrefix("voice-search-") || name.hasPrefix("voice-live-") {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
     }
 
     func cancel() {
@@ -447,10 +460,16 @@ final class VoiceSearch {
 
 enum VoiceSearchError: LocalizedError {
     case message(String)
+    /// OpenAI took too long. It may have done the work and charged for it anyway.
+    case timedOut(String)
+
+    static func mayHaveBeenBilled(_ error: Error) -> Bool {
+        if case .timedOut = error as? VoiceSearchError { true } else { false }
+    }
 
     var errorDescription: String? {
         switch self {
-        case .message(let message): message
+        case .message(let message), .timedOut(let message): message
         }
     }
 }
