@@ -155,10 +155,10 @@ struct IncognitoTests {
         store.close(blank)
         #expect(store.archivedTabs.count == archivedBefore)
         #expect(store.recentlyClosed == undoBefore)
-        store.newIncognitoTab()
+        store.open("https://incognito-test.invalid/closed", isIncognito: true)
         let privateTab = store.selectedTab!
-        #expect(privateTab.isIncognito)
-        privateTab.mirror(HistoryProbeWebView())
+        // A private tab with a page in it, which a regular tab would archive.
+        #expect(privateTab.isIncognito && !privateTab.isBlank)
         store.close(privateTab)
         #expect(store.archivedTabs.count == archivedBefore)
         #expect(store.recentlyClosed == undoBefore)

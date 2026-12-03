@@ -66,8 +66,14 @@ struct TabArchiveTests {
         try storage.save([entry()])
         try Data("invalid json".utf8).write(to: directory.appending(path: "archive.json"))
         #expect(storage.loadSettingAsideUnreadable().isEmpty)
-        #expect(FileManager.default.fileExists(atPath: directory.appending(path: "archive.unreadable.json").path))
         #expect(try storage.load().isEmpty)
+        // A second unreadable list is set aside too, without replacing the first.
+        try Data("also invalid".utf8).write(to: directory.appending(path: "archive.json"))
+        #expect(storage.loadSettingAsideUnreadable().isEmpty)
+        let asides = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { $0.hasPrefix("archive.unreadable") }
+            .map { try Data(contentsOf: directory.appending(path: $0)) }
+        #expect(Set(asides) == [Data("invalid json".utf8), Data("also invalid".utf8)])
     }
 
     @Test func closingATabArchivesItAndUndoBringsItBack() async throws {
@@ -89,7 +95,7 @@ struct TabArchiveTests {
         #expect(store.recentlyClosed == [id])
         #expect(!store.tabs.contains { $0.id == id })
 
-        store.undoClose()
+        await store.undoCloseAndWait()
         #expect(store.tabs.contains { $0.id == id })
         #expect(!store.archivedTabs.contains { $0.id == id })
         #expect(store.recentlyClosed.isEmpty)
@@ -114,9 +120,9 @@ struct TabArchiveTests {
         store.close(first)
         store.close(second)
         #expect(store.recentlyClosed == [first.id, second.id])
-        store.undoClose()
+        await store.undoCloseAndWait()
         #expect(store.tabs.contains { $0.id == second.id } && !store.tabs.contains { $0.id == first.id })
-        store.undoClose()
+        await store.undoCloseAndWait()
         #expect(store.tabs.contains { $0.id == first.id })
     }
 
@@ -137,7 +143,7 @@ struct TabArchiveTests {
         #expect(store.close(tab))
         #expect(store.tabs.count == 1)
         #expect(store.selectedTab?.isBlank == true)
-        store.undoClose()
+        await store.undoCloseAndWait()
         #expect(store.tabs.map(\.id) == [tab.id])
         #expect(store.selectedTabID == tab.id)
         #expect(store.recentlyClosed.isEmpty)
@@ -160,7 +166,14 @@ struct TabArchiveTests {
         let entry = try #require(store.archivedTabs.first { $0.id == tab.id })
         try store.deleteArchived(entry)
         #expect(!store.recentlyClosed.contains(tab.id))
-        store.undoClose()
+        await store.undoCloseAndWait()
         #expect(!store.tabs.contains { $0.id == tab.id })
+    }
+}
+
+extension BrowserStore {
+    /// Undo, waiting until the tab is back from disk.
+    func undoCloseAndWait() async {
+        await withCheckedContinuation { continuation in undoClose { continuation.resume() } }
     }
 }

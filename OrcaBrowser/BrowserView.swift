@@ -820,8 +820,9 @@ struct BrowserView: View {
 
     /// The switcher shows a copy of the tabs; have it pick up the one back.
     private func undoClose() {
-        store.undoClose()
-        if isSwitching { switcherReloadTrigger += 1 }
+        store.undoClose {
+            if isSwitching { switcherReloadTrigger += 1 }
+        }
     }
 
     private func closeTab(_ tab: Tab) {
@@ -834,8 +835,12 @@ struct BrowserView: View {
             incognitoSpaceChanged()
             return
         }
-        // Closed the very last tab: go back to the "start fresh" state.
-        if replacedWithBlank {
+        // Closed the very last tab: go back to the "start fresh" state,
+        // unless Undo can bring it back. Then the switcher stays, with its
+        // Undo button, showing the new blank tab.
+        if replacedWithBlank, store.space == .normal, !store.recentlyClosed.isEmpty {
+            switcherReloadTrigger += 1
+        } else if replacedWithBlank {
             closeSwitcher()
             openSearch()
         }

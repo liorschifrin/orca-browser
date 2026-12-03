@@ -55,8 +55,9 @@ nonisolated struct TabArchive: Sendable {
         do {
             return try load()
         } catch {
-            let aside = directory.appending(path: "archive.unreadable.json")
-            try? FileManager.default.removeItem(at: aside)
+            // Each one gets its own name, so an earlier one is never lost.
+            let stamp = Int(Date.now.timeIntervalSince1970)
+            let aside = directory.appending(path: "archive.unreadable-\(stamp)-\(UUID().uuidString.prefix(8)).json")
             try? FileManager.default.moveItem(at: listFile, to: aside)
             return []
         }

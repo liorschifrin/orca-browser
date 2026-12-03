@@ -83,6 +83,12 @@ final class Tab: Identifiable {
     /// for a held link's page, under the tab it belongs to.
     @ObservationIgnored var fileOwner: (id: UUID, isPeek: Bool)
 
+    /// A tab brought back by Undo picks up numbering where it left off, so
+    /// it never reuses a revision (and a cached thumbnail) from before.
+    func continueSnapshotRevisions(from revision: Int) {
+        snapshotRevision = max(snapshotRevision, revision)
+    }
+
     /// The site's icon, shown above its card in the switcher. nil until found
     /// (or if the site's icon is a format iOS can't decode, e.g. SVG).
     private(set) var favicon: UIImage? {

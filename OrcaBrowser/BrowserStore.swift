@@ -49,8 +49,8 @@ final class BrowserStore {
     /// brings back. Forgotten `undoWindow` after the latest close.
     private(set) var recentlyClosed: [ArchivedTab.ID] = []
     @ObservationIgnored private var undoExpiry: Task<Void, Never>?
-    /// The picture revision each just-closed tab had, so its card can reuse
-    /// the thumbnail it showed instead of decoding the picture again.
+    /// The picture revision each just-closed tab had. Undo carries it on, so
+    /// the card reuses the thumbnail it showed and never an older one.
     @ObservationIgnored private var closedPictureRevisions: [ArchivedTab.ID: Int] = [:]
     static let undoWindow = Duration.seconds(10)
 
@@ -279,28 +279,56 @@ final class BrowserStore {
     /// Brings back the tab closed last. With only a blank tab open it takes
     /// the blank one's place and becomes current; otherwise it returns in
     /// the background, like "Open in Background" in the archive.
-    func undoClose() {
-        guard space == .normal else { return }
-        while let id = recentlyClosed.last {
-            guard let entry = archivedTabs.first(where: { $0.id == id }) else {
-                recentlyClosed.removeLast()
-                continue
+    /// Undo works from disk in the background; `finish` runs once the tab
+    /// is back (or couldn't be). Each tap takes the next tab at once, so
+    /// quick taps never bring back the same one twice.
+    func undoClose(then finish: @escaping @MainActor () -> Void = {}) {
+        guard space == .normal else { return finish() }
+        while let id = recentlyClosed.popLast() {
+            guard let entry = archivedTabs.first(where: { $0.id == id }) else { continue }
+            let revision = closedPictureRevisions.removeValue(forKey: id)
+            if recentlyClosed.isEmpty { undoExpiry?.cancel() }
+            TabPersistence.restoreArchivedInBackground(entry, snapshotRevision: revision) { [weak self] tab in
+                if let self, let tab { self.bringBack(tab, from: entry) }
+                finish()
             }
-            let blanks = tabs.filter(\.isBlank)
-            let replacingBlank = blanks.count == tabs.count
-            guard (try? restoreArchived(entry, inBackground: !replacingBlank)) != nil else { return }
-            if let revision = closedPictureRevisions.removeValue(forKey: id),
-               let restored = tabs.first(where: { $0.id == id }) {
-                CardThumbnails.shared.carry(id, from: revision, to: restored.snapshotRevision)
-            }
-            if replacingBlank {
-                tabs.removeAll { $0.isBlank }
-                for blank in blanks { blank.teardown() }
-                save()
-            }
-            break
+            return
         }
-        if recentlyClosed.isEmpty { undoExpiry?.cancel() }
+        undoExpiry?.cancel()
+        finish()
+    }
+
+    /// Puts an undone tab back, unless the archive let go of it meanwhile.
+    private func bringBack(_ tab: Tab, from entry: ArchivedTab) {
+        guard archivedTabs.contains(where: { $0.id == entry.id }),
+              !normalTabs.contains(where: { $0.id == tab.id }) else {
+            TabPersistence.releaseFiles(of: tab.id)
+            return
+        }
+        let remaining = archivedTabs.filter { $0.id != entry.id }
+        archivedTabs = remaining
+        TabPersistence.removeArchivedInBackground(entry.id, list: remaining)
+        tab.lastOpenedAt = .now
+        rejoin(tab)
+    }
+
+    /// A tab coming back to the normal tabs. With only blank tabs there it
+    /// takes their place and becomes current; otherwise it returns in the
+    /// background, like "Open in Background" in the archive.
+    private func rejoin(_ tab: Tab) {
+        let blanks = normalTabs.filter(\.isBlank)
+        let replacingBlank = blanks.count == normalTabs.count
+        watch([tab])
+        normalTabs.append(tab)
+        markUsed(tab)
+        if replacingBlank {
+            normalSelectedID = tab.id
+            normalTabs.removeAll { $0.isBlank }
+            for blank in blanks { blank.teardown() }
+        } else if let current = normalTabs.first(where: { $0.id == normalSelectedID }) {
+            markUsed(current)
+        }
+        save()
     }
 
     private func closedForUndo(_ id: ArchivedTab.ID) {
@@ -316,7 +344,7 @@ final class BrowserStore {
     }
 
     static func shouldAutoArchive(_ tab: Tab, selectedID: Tab.ID, days: Int, now: Date) -> Bool {
-        days > 0 && !tab.isBlank && tab.id != selectedID
+        days > 0 && !tab.isBlank && !tab.isIncognito && tab.id != selectedID
             && now.timeIntervalSince(tab.lastOpenedAt) >= Double(days) * 24 * 60 * 60
     }
 
@@ -523,9 +551,21 @@ final class BrowserStore {
         guard space == .normal, !isRestoringSession, !tab.isBlank, !tab.isIncognito else { return }
         let entry = TabPersistence.archivedEntry(for: tab, at: .now, reason: .closed)
         archivedTabs = archivedTabs.filter { $0.id != entry.id } + [entry]
-        TabPersistence.archiveInBackground([tab], among: normalTabs, selectedID: normalSelectedID, list: archivedTabs)
+        TabPersistence.archiveInBackground([tab], among: normalTabs, selectedID: normalSelectedID, list: archivedTabs) { [weak self] in
+            self?.archiveFailed(entry)
+        }
         closedPictureRevisions[entry.id] = tab.snapshotRevision
         closedForUndo(entry.id)
+    }
+
+    /// The archive couldn't be written, so the tab wasn't really kept:
+    /// it's put back among the open tabs from its own files.
+    private func archiveFailed(_ entry: ArchivedTab) {
+        archivedTabs.removeAll { $0.id == entry.id }
+        recentlyClosed.removeAll { $0 == entry.id }
+        closedPictureRevisions[entry.id] = nil
+        guard !normalTabs.contains(where: { $0.id == entry.id }) else { return }
+        rejoin(TabPersistence.reopen(entry.tab))
     }
 
     private func replaceWithBlankTab() {
