@@ -117,8 +117,11 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             guard let body = message.body as? [String: Any], let active = body["active"] as? Bool else { return }
             tab?.pictureInPictureChanged(active: active)
         case PlaybackControl.messageName:
-            guard let state = PlaybackControl.State(message: message.body) else { return }
-            tab?.playback = state
+            // Only YouTube's own page; any other site could post here.
+            let host = message.frameInfo.securityOrigin.host.lowercased()
+            guard message.frameInfo.isMainFrame, host == "youtube.com" || host.hasSuffix(".youtube.com"),
+                  let state = PlaybackControl.State(message: message.body) else { return }
+            tab?.playbackReported(state)
         case YouTubeHeader.chaptersMessageName:
             tab?.isShowingChapters = true
         case InstagramLimits.messageName:

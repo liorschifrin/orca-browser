@@ -642,6 +642,8 @@ final class Tab: Identifiable {
         answerDialog(.cancel)
         restoreLoadTask?.cancel()
         metadataTask?.cancel()
+        sponsorTask?.cancel()
+        sponsorTaskVideoID = nil
         snapshotsStarted += 1
         scrollSnapshotTask?.cancel()
         controller?.detach()
@@ -697,6 +699,42 @@ final class Tab: Identifiable {
         webView?.evaluateJavaScript(YouTubeHeader.settingsScript(
             hidesOpenApp: settings.hidesOpenApp, showsTools: settings.showsHeaderTools
         ))
+    }
+
+    @ObservationIgnored private var sponsorTask: Task<Void, Never>?
+    @ObservationIgnored private var sponsorTaskVideoID: String?
+
+    /// The page reported its video. A video the page has no sponsor segments
+    /// for yet (a new one, or the page reloaded) gets them from SponsorBlock.
+    func playbackReported(_ state: PlaybackControl.State) {
+        playback = state
+        guard AppSettings.shared.showsSponsorSkip, state.isAvailable, let id = state.videoID,
+              SponsorBlock.isVideoID(id), state.sponsorsVideoID != id, sponsorTaskVideoID != id else { return }
+        sponsorTask?.cancel()
+        sponsorTaskVideoID = id
+        sponsorTask = Task { [weak self, isIncognito] in
+            // A failed lookup is tried a few more times while the video
+            // stays (and again on a later report after that).
+            var segments: [SponsorBlock.Segment]?
+            for delay in [0, 5, 20, 60] {
+                if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                guard !Task.isCancelled, self?.playback.videoID == id else { break }
+                segments = await SponsorBlock.segments(for: id, remembers: !isIncognito)
+                if segments != nil { break }
+            }
+            guard !Task.isCancelled, let self else { return }
+            sponsorTaskVideoID = nil
+            guard let segments, AppSettings.shared.showsSponsorSkip, playback.videoID == id else { return }
+            _ = try? await webView?.evaluateJavaScript(SponsorBlock.setScript(videoID: id, segments: segments))
+        }
+    }
+
+    /// The skip sponsors switch changed. Turning it on looks up the video
+    /// already playing (the page won't report again until something changes).
+    func sponsorSettingChanged() {
+        sponsorTask?.cancel()
+        sponsorTaskVideoID = nil
+        if AppSettings.shared.showsSponsorSkip { playbackReported(playback) }
     }
 
     func send(_ command: PlaybackControl.Command) {
@@ -755,6 +793,8 @@ final class Tab: Identifiable {
     func pageDidCommit() {
         hasCommittedPage = true
         playback = PlaybackControl.State()
+        sponsorTask?.cancel()
+        sponsorTaskVideoID = nil
         snapshotsStarted += 1
         scrollSnapshotTask?.cancel()
         loadError = nil

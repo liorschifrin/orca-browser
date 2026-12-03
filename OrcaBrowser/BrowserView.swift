@@ -264,6 +264,7 @@ struct BrowserView: View {
         .onChange(of: store.slide) { startSlideIfVisible() }
         .onChange(of: settings.hidesOpenApp) { store.applyYouTubeSettings(settings) }
         .onChange(of: settings.showsHeaderTools) { store.applyYouTubeSettings(settings) }
+        .onChange(of: settings.showsSponsorSkip) { store.applySponsorSetting() }
         .sheet(isPresented: Binding(
             get: { store.selectedTab?.isShowingChapters ?? false },
             set: { store.selectedTab?.isShowingChapters = $0 }
@@ -440,6 +441,14 @@ struct BrowserView: View {
         settings.showsPlaybackBar && store.selectedTab?.playback.isAvailable == true ? PlaybackBar.height : 0
     }
 
+    /// Seconds the skip button would jump past the sponsored segment
+    /// playing now; nil when there's no such segment (or no button).
+    private var sponsorSecondsLeft: Int? {
+        guard settings.showsSponsorSkip, let playback = store.selectedTab?.playback, playback.isAvailable,
+              let seconds = playback.sponsorSecondsLeft, seconds > 0 else { return nil }
+        return seconds
+    }
+
     /// Runs the slide between tabs, once the app is on screen to show it.
     private func startSlideIfVisible() {
         guard store.slide != nil, scenePhase == .active, !isSliding else { return }
@@ -492,6 +501,17 @@ struct BrowserView: View {
                 .offset(x: slideOffset(for: tab))
                 .zIndex(tab.id == store.slide?.incoming ? 1 : 0)
             }
+
+            // Before the bars, so it slides in from under them.
+            ZStack {
+                if let tab = store.selectedTab, let seconds = sponsorSecondsLeft {
+                    SponsorSkipButton(seconds: seconds) { tab.send(.skipSponsor) }
+                        .transition(.move(edge: .bottom))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.bottom, barHeight + playbackBarHeight)
+            .animation(.easeOut(duration: 0.25), value: sponsorSecondsLeft != nil)
 
             if let tab = store.selectedTab, tab.playback.isAvailable, settings.showsPlaybackBar {
                 PlaybackBar(tab: tab)
