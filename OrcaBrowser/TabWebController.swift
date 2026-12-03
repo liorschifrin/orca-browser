@@ -160,6 +160,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     /// inside YouTube are caught by the page script.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, preferences: WKWebpagePreferences, decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
         let isMainFrame = action.targetFrame?.isMainFrame ?? true
+        if isMainFrame { tab?.mainFrameRequestIsGet = (action.request.httpMethod?.uppercased() ?? "GET") == "GET" }
         // A saved copy shows as it was saved, with the page's scripts off.
         if isMainFrame, tab?.takeOfflineLoad(action.request.url) == true {
             preferences.allowsContentJavaScript = false

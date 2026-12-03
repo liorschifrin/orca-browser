@@ -136,6 +136,9 @@ final class Tab: Identifiable {
     /// The page showing asked not to be stored (`Cache-Control: no-store`),
     /// so it isn't saved for offline unless Save Offline is on.
     @ObservationIgnored var pageForbidsStorage = false
+    /// The last page the tab went to was a plain GET. A form sent with POST
+    /// that fails shows its error, never an old copy of where it led.
+    @ObservationIgnored var mainFrameRequestIsGet = true
     /// The tab's history entries that are saved copies, so going Back or
     /// Forward to one still shows it as a copy.
     @ObservationIgnored private var offlineItems: [(item: WKBackForwardListItem, copy: OfflinePages.Copy)] = []
@@ -950,7 +953,10 @@ final class Tab: Identifiable {
             offlineCopy = pending.copy
             offlineBackup = pending.backup
             offlineCopyURL = pending.error.failedURL
-            if let item {
+            // Only the copy's own entry: WebKit may not give it one, and the
+            // page before it mustn't pass for a copy.
+            if let item, let url = pending.error.failedURL,
+               OfflinePages.key(for: item.url) == OfflinePages.key(for: url) {
                 offlineItems.removeAll { $0.item === item }
                 offlineItems.append((item, pending.copy))
             }
@@ -1130,7 +1136,7 @@ final class Tab: Identifiable {
         let isPageShowing = error.coversPage && failedURL.map { failed in
             showing.map { OfflinePages.key(for: $0) == OfflinePages.key(for: failed) } ?? false
         } ?? true
-        if !isIncognito, !isPageShowing, OfflinePages.isUnreachable(nsError), let failedURL,
+        if !isIncognito, !isPageShowing, mainFrameRequestIsGet, OfflinePages.isUnreachable(nsError), let failedURL,
            OfflinePages.shared.hasCopy(of: failedURL, keptFor: keepsOffline ? id : nil) {
             showOfflineCopy(of: failedURL, otherwise: error)
         } else if error.coversPage, OfflinePages.isOffline(nsError) {
