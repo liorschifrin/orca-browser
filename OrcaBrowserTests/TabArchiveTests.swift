@@ -3,6 +3,7 @@ import Testing
 @testable import OrcaBrowser
 
 @MainActor
+@Suite(.serialized)
 struct TabArchiveTests {
     private func entry(title: String? = "Example") -> ArchivedTab {
         ArchivedTab(tab: SavedTab(
@@ -78,6 +79,14 @@ struct TabArchiveTests {
 
     @Test func tabsStashedByCloseAllMoveToTheArchive() async throws {
         let folder = URL.applicationSupportDirectory.appending(path: "ClosedTabs")
+        // Keep any real stash out of the way, and put it back afterwards.
+        let backup = FileManager.default.temporaryDirectory.appending(path: "ClosedTabs-\(UUID().uuidString)")
+        let hadStash = FileManager.default.fileExists(atPath: folder.path)
+        if hadStash { try FileManager.default.moveItem(at: folder, to: backup) }
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            if hadStash { try? FileManager.default.moveItem(at: backup, to: folder) }
+        }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let stashed = SavedTab(id: UUID(), url: URL(string: "https://example.com/stashed"), title: "Stashed", recency: 1)
         try JSONEncoder().encode([stashed]).write(to: folder.appending(path: "session.json"))

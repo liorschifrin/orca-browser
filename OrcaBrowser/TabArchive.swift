@@ -58,7 +58,10 @@ nonisolated struct TabArchive: Sendable {
             // Each one gets its own name, so an earlier one is never lost.
             let stamp = Int(Date.now.timeIntervalSince1970)
             let aside = directory.appending(path: "archive.unreadable-\(stamp)-\(UUID().uuidString.prefix(8)).json")
-            try? FileManager.default.moveItem(at: listFile, to: aside)
+            if (try? FileManager.default.moveItem(at: listFile, to: aside)) == nil {
+                // Keep a copy at least, before a save replaces the original.
+                try? FileManager.default.copyItem(at: listFile, to: aside)
+            }
             return []
         }
     }

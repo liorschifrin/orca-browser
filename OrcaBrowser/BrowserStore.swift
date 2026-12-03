@@ -292,7 +292,15 @@ final class BrowserStore {
             let revision = closedPictureRevisions.removeValue(forKey: id)
             if recentlyClosed.isEmpty { undoExpiry?.cancel() }
             TabPersistence.restoreArchivedInBackground(entry, snapshotRevision: revision) { [weak self] tab in
-                if let self, let tab { self.bringBack(tab, from: entry) }
+                if let self {
+                    if let tab {
+                        self.bringBack(tab, from: entry)
+                    } else if self.archivedTabs.contains(where: { $0.id == id }) {
+                        // Its files couldn't be copied back: offer Undo again.
+                        self.closedForUndo(id)
+                        if let revision { self.closedPictureRevisions[id] = revision }
+                    }
+                }
                 finish()
             }
             return
@@ -576,9 +584,9 @@ final class BrowserStore {
         // A later close may have written a list that still names it.
         TabPersistence.saveArchiveListInBackground(archivedTabs)
         recentlyClosed.removeAll { $0 == entry.id }
-        closedPictureRevisions[entry.id] = nil
+        let revision = closedPictureRevisions.removeValue(forKey: entry.id)
         guard !normalTabs.contains(where: { $0.id == entry.id }) else { return }
-        rejoin(TabPersistence.reopen(entry.tab))
+        rejoin(TabPersistence.reopen(entry.tab, snapshotRevision: revision))
         reopenedCount += 1
     }
 

@@ -303,7 +303,9 @@ enum TabPersistence {
                 // Close All listed tabs before moving their files, so an
                 // interrupted one left some in Tabs. Those first; the stash's
                 // own copies win.
-                try? copyFiles(of: ids, from: directory, to: TabArchive.shared.directory)
+                if FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) {
+                    try copyFiles(of: ids, from: directory, to: TabArchive.shared.directory)
+                }
                 try copyFiles(of: ids, from: folder, to: TabArchive.shared.directory)
                 try TabArchive.shared.save(list)
             } catch {
@@ -369,8 +371,8 @@ enum TabPersistence {
     }
 
     /// A tab whose archiving failed, back from its own (kept) files.
-    static func reopen(_ saved: SavedTab) -> Tab {
-        restoredTab(saved)
+    static func reopen(_ saved: SavedTab, snapshotRevision: Int?) -> Tab {
+        restoredTab(saved, snapshotRevision: snapshotRevision)
     }
 
     static func restoreArchived(_ entry: ArchivedTab) throws -> Tab {
