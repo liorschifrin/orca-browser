@@ -132,7 +132,10 @@ final class Tab: Identifiable {
     private(set) var offlineCopy: OfflinePages.Copy?
     /// A saved copy being loaded, until it starts showing; `error` is what to
     /// show if it doesn't.
-    @ObservationIgnored private var pendingOfflineCopy: (navigation: WKNavigation, copy: OfflinePages.Copy, backup: OfflinePages.Backup?, url: URL, error: LoadError)?
+    @ObservationIgnored private var pendingOfflineCopy: (navigation: WKNavigation, copy: OfflinePages.Copy, backup: OfflinePages.Backup?, file: URL, error: LoadError)?
+    /// The page showing asked not to be stored (`Cache-Control: no-store`),
+    /// so it isn't saved for offline unless Save Offline is on.
+    @ObservationIgnored var pageForbidsStorage = false
     /// The text saved with the full copy showing, to fall back on.
     @ObservationIgnored private var offlineBackup: OfflinePages.Backup?
     /// A page you went to (or reloaded) couldn't load for lack of a
@@ -869,7 +872,7 @@ final class Tab: Identifiable {
                 try await InteractionBudget.shared.waitForIdle(allowSwitcher: true)
                 guard let self, let view, webView === view, offlineCopy == nil else { return }
                 await OfflinePages.shared.save(
-                    from: view, isIncognito: isIncognito,
+                    from: view, isIncognito: isIncognito, forbidsStorage: pageForbidsStorage,
                     keepingFor: keepsOffline && !fileOwner.isPeek ? id : nil, force: now
                 )
             } catch { }
@@ -898,10 +901,13 @@ final class Tab: Identifiable {
     /// reached, or shows `error` if there's none after all.
     private func showOfflineCopy(of url: URL, otherwise error: LoadError) {
         offlineTask?.cancel()
+        let showing = webView?.backForwardList.currentItem
         offlineTask = Task { [weak self] in
             let saved = await OfflinePages.shared.read(url, keptFor: keepsOffline ? id : nil)
             guard let self, !Task.isCancelled, !isClosed, let view = webView else { return }
-            guard let (content, copy, backup) = saved else {
+            // The tab went somewhere else meanwhile (Back, a link): that wins.
+            guard view.backForwardList.currentItem === showing, !view.isLoading else { return }
+            guard let (content, copy, backup, file) = saved else {
                 loadError = error
                 return
             }
@@ -912,7 +918,7 @@ final class Tab: Identifiable {
             case .text(let title, let text):
                 view.loadHTMLString(OfflinePages.textPage(title: title, text: text), baseURL: url)
             }
-            if let navigation { pendingOfflineCopy = (navigation, copy, backup, url, error) } else { loadError = error }
+            if let navigation { pendingOfflineCopy = (navigation, copy, backup, file, error) } else { loadError = error }
         }
     }
 
@@ -1064,7 +1070,7 @@ final class Tab: Identifiable {
         if let pending = pendingOfflineCopy, pending.navigation === navigation {
             // The saved copy itself wouldn't load, so it's no use.
             pendingOfflineCopy = nil
-            OfflinePages.shared.remove(pending.url, keptFor: keepsOffline ? id : nil)
+            OfflinePages.shared.discard(pending.file)
             loadError = pending.error
             return
         }

@@ -51,4 +51,12 @@ extension OfflinePagesTests {
         // A short page may change freely.
         #expect(!OfflinePages.isLikelyReplacement(old: 500, new: 10))
     }
+
+    /// A slow site isn't the phone being offline: its error, with Try Again,
+    /// still shows.
+    @Test func aTimeoutIsNotNoConnection() {
+        #expect(OfflinePages.isOffline(NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)))
+        #expect(!OfflinePages.isOffline(NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)))
+        #expect(OfflinePages.isUnreachable(NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)))
+    }
 }

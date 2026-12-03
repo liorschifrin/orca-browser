@@ -37,6 +37,9 @@ final class OfflinePages {
     nonisolated let directory: URL
     private let queue = DispatchQueue(label: "OfflinePages", qos: .utility)
     private var lastSaved: [String: Date] = [:]
+    /// Bumped by every deletion, so a save that started before one doesn't
+    /// write its page back afterwards.
+    private var generation = 0
 
     init(directory: URL) {
         self.directory = directory
@@ -72,8 +75,11 @@ final class OfflinePages {
     /// Keeps a copy of the page showing in `view`, and with `keepingFor`, a
     /// second one among that tab's files. Does nothing for pages that aren't
     /// on the web, or (unless `force`) that were saved a moment ago.
-    func save(from view: WKWebView, isIncognito: Bool, keepingFor tabID: UUID? = nil, force: Bool = false) async {
-        let savesCopy = AppSettings.shared.savesOfflinePages
+    /// `forbidsStorage` (the page said `Cache-Control: no-store`) leaves out
+    /// the automatic copy; Save Offline, which you ask for, keeps it anyway.
+    func save(from view: WKWebView, isIncognito: Bool, forbidsStorage: Bool = false, keepingFor tabID: UUID? = nil, force: Bool = false) async {
+        let savesCopy = AppSettings.shared.savesOfflinePages && !forbidsStorage
+        let started = generation
         guard !isIncognito, savesCopy || tabID != nil,
               let url = view.url, Self.isSaveable(url), !view.isLoading else { return }
         let key = Self.key(for: url)
@@ -84,8 +90,9 @@ final class OfflinePages {
             view.createWebArchiveData { continuation.resume(returning: try? $0.get()) }
         }
         let page = (try? await view.evaluateJavaScript(Self.textScript)) as? [String]
-        // The tab may have moved on to another page meanwhile.
-        guard view.url == url else { return }
+        // The tab may have moved on to another page meanwhile, or the copies
+        // been deleted. (Deletions run on `queue` after this write.)
+        guard view.url == url, generation == started else { return }
         var text: SavedText?
         if let page, page.count == 2 {
             let body = String(page[1].prefix(Self.longestText))
@@ -166,9 +173,10 @@ final class OfflinePages {
     /// The best copy kept of the page: the whole page if it's still there,
     /// else its text.
     /// With a full copy comes the text saved with it, if there is any.
-    func read(_ url: URL, keptFor tabID: UUID? = nil) async -> (Content, Copy, Backup?)? {
+    /// `file` is the one read, to discard if it turns out not to load.
+    func read(_ url: URL, keptFor tabID: UUID? = nil) async -> (content: Content, copy: Copy, backup: Backup?, file: URL)? {
         let files = candidates(url, keptFor: tabID)
-        return await Task.detached(priority: .userInitiated) { () -> (Content, Copy, Backup?)? in
+        return await Task.detached(priority: .userInitiated) { () -> (content: Content, copy: Copy, backup: Backup?, file: URL)? in
             func text(_ file: URL) -> Backup? {
                 guard let data = try? Data(contentsOf: file),
                       let saved = try? JSONDecoder().decode(SavedText.self, from: data) else { return nil }
@@ -177,12 +185,12 @@ final class OfflinePages {
             for file in files where file.pathExtension == "webarchive" {
                 if let data = try? Data(contentsOf: file) {
                     let backup = text(file.deletingPathExtension().appendingPathExtension("json"))
-                    return (.archive(data), Copy(savedAt: Self.modified(file), isTextOnly: false), backup)
+                    return (.archive(data), Copy(savedAt: Self.modified(file), isTextOnly: false), backup, file)
                 }
             }
             for file in files where file.pathExtension == "json" {
                 if let saved = text(file) {
-                    return (.text(title: saved.title, text: saved.text), Copy(savedAt: saved.savedAt, isTextOnly: true), nil)
+                    return (.text(title: saved.title, text: saved.text), Copy(savedAt: saved.savedAt, isTextOnly: true), nil, file)
                 }
             }
             return nil
@@ -191,15 +199,21 @@ final class OfflinePages {
 
     /// Deletes the pages a tab kept with Save Offline.
     func removeKept(for tabID: UUID) {
+        generation += 1
         queue.async {
             for file in TabPersistence.keptOfflineFiles(for: tabID) { try? FileManager.default.removeItem(at: file) }
         }
     }
 
-    /// Throws away a copy that turned out not to load.
-    func remove(_ url: URL, keptFor tabID: UUID? = nil) {
+    /// Throws away a copy that turned out not to load, leaving any others.
+    func discard(_ file: URL) {
+        queue.async { try? FileManager.default.removeItem(at: file) }
+    }
+
+    func remove(_ url: URL) {
         lastSaved[Self.key(for: url)] = nil
-        let files = candidates(url, keptFor: tabID)
+        generation += 1
+        let files = candidates(url, keptFor: nil)
         queue.async { for file in files { try? FileManager.default.removeItem(at: file) } }
     }
 
@@ -213,6 +227,7 @@ final class OfflinePages {
     /// Removes copies saved at or after `date`; nil removes all of them.
     func remove(savedSince date: Date?) {
         lastSaved = [:]
+        generation += 1
         let directory = directory
         queue.async {
             for stored in Self.storedFiles(in: directory) where date.map({ stored.date >= $0 }) ?? true {
@@ -350,7 +365,7 @@ final class OfflinePages {
     nonisolated static func isOffline(_ error: NSError) -> Bool {
         guard error.domain == NSURLErrorDomain else { return false }
         return [
-            NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut,
+            NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost,
             NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff,
         ].contains(error.code)
     }

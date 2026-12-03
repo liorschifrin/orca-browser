@@ -207,6 +207,16 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         decisionHandler(Self.allowWithoutApps, preferences)
     }
 
+    /// Notes whether the page asked not to be stored, which keeps it out of
+    /// the copies saved for offline.
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if response.isForMainFrame {
+            let cacheControl = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Cache-Control") ?? ""
+            tab?.pageForbidsStorage = cacheControl.lowercased().contains("no-store")
+        }
+        decisionHandler(.allow)
+    }
+
     /// `.allow` lets WebKit hand addresses that an installed app claims
     /// (universal links like apps.apple.com) to that app, even when a page
     /// reloads or redirects there on its own. This value, which WebKit leaves
