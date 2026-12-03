@@ -74,18 +74,21 @@ struct ErrorView: View {
     }
 
     private var message: String {
+        // A form that failed on the connection may or may not have arrived,
+        // whatever the connection is doing now.
+        let formFailed = error.connectionProblem != nil && !error.retriesSafely
+        let formWarning = "The form may not have been sent; check before sending it again."
         switch state {
         case .offline:
-            error.retriesSafely
-                ? "This page will load when you’re back online."
-                : "The form may not have been sent. Once you’re back online, check before sending it again."
+            return formFailed ? "You’re offline. \(formWarning)" : "This page will load when you’re back online."
         case .noInternet:
-            "Connected to \(network.connection.name ?? "a network"), but it isn’t reaching the internet. "
-                + (error.retriesSafely ? "This page will load when it does." : "The form may not have been sent; check before sending it again.")
+            return "Connected to \(network.connection.name ?? "a network"), but it isn’t reaching the internet. "
+                + (formFailed ? formWarning : "This page will load when it does.")
         case .needsSignIn:
-            "This Wi‑Fi network wants you to sign in before it reaches the internet."
+            let signIn = "This Wi‑Fi network wants you to sign in before it reaches the internet."
+            return formFailed ? "\(signIn) \(formWarning)" : signIn
         case .online:
-            error.message
+            return formFailed ? "\(error.message) \(formWarning)" : error.message
         }
     }
 }

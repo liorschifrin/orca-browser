@@ -52,6 +52,8 @@ final class NetworkStatus {
 
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private var checkTask: Task<Void, Never>?
+    /// A check's request is out; asking for another waits for its answer.
+    @ObservationIgnored private var isProbing = false
     /// When the internet last came back.
     @ObservationIgnored private var reconnectedAt: Date?
     @ObservationIgnored private var lateRetryTask: Task<Void, Never>?
@@ -114,7 +116,9 @@ final class NetworkStatus {
 
     /// Checks again now, instead of at the next scheduled check.
     func recheck() {
-        guard state == .noInternet || state == .needsSignIn else { return }
+        // Restarting a check that's waiting for its answer would throw the
+        // answer away; pages that keep loading could put it off forever.
+        guard state == .noInternet || state == .needsSignIn, !isProbing else { return }
         startChecking()
     }
 
@@ -123,6 +127,7 @@ final class NetworkStatus {
         if !isSatisfied {
             checkTask?.cancel()
             checkTask = nil
+            isProbing = false
             lateRetryTask?.cancel()
             lateRetryTask = nil
             reconnectedAt = nil
@@ -142,10 +147,14 @@ final class NetworkStatus {
     /// Checks until the internet answers, or the network goes away.
     private func startChecking() {
         checkTask?.cancel()
+        isProbing = false
         checkTask = Task { [weak self] in
             while let self, !Task.isCancelled {
+                self.isProbing = true
                 let result = await self.check()
-                guard !Task.isCancelled, self.state != .offline else { return }
+                guard !Task.isCancelled else { return }
+                self.isProbing = false
+                guard self.state != .offline else { return }
                 self.set(result)
                 if result == .online {
                     self.checkTask = nil
