@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Foundation
 import Speech
 import SwiftUI
@@ -76,7 +77,14 @@ final class VoiceSearch {
     private var dictation = OpenAIDictationOptions()
     private var isPrivate = false
     private var purpose = VoiceSearchPurpose.search
-    private var previousAudioConfiguration: AudioConfiguration?
+    /// The recording that holds the audio session, if this one does.
+    private var audioHolder: UUID?
+    /// Which recording last took the audio session. Voice search and field
+    /// dictation share it: only the latest taker puts it back, so a recording
+    /// that was cancelled while starting can't switch off the one after it.
+    private static var audioOwner: UUID?
+    /// How the audio session was before any recording took it.
+    private static var audioBeforeRecording: AudioConfiguration?
 
     nonisolated private struct AudioConfiguration: Sendable {
         let category: AVAudioSession.Category
@@ -93,6 +101,9 @@ final class VoiceSearch {
     /// The words so far are in `transcript` while it listens (Apple's and live
     /// OpenAI), as opposed to a recording that is only transcribed afterwards.
     var hasLivePreview: Bool { liveSession != nil }
+    /// The live session is also keeping the audio on the device, so the whole
+    /// recording can still be transcribed if OpenAI stops answering.
+    var hasFallbackRecording: Bool { liveSession?.recordedAudioURL != nil }
 
     var status: String? {
         switch state {
@@ -142,6 +153,8 @@ final class VoiceSearch {
 
     private func startRecording(_ identifier: UUID) {
         operation = Task {
+            // Cancelled before the task even ran: open nothing.
+            guard !Task.isCancelled, sessionID == identifier, isHolding else { return }
             let onPreview: (String) -> Void = { [weak owner = self] text in
                 guard owner?.sessionID == identifier else { return }
                 guard let owner else { return }
@@ -185,20 +198,24 @@ final class VoiceSearch {
                     return
                 }
             }
-            let previous: AudioConfiguration
+            Self.audioOwner = identifier
             do {
-                previous = try await Self.activateAudioSession()
+                let previous = try await Self.activateAudioSession()
+                // A recording cancelled while starting has already set it up;
+                // what came before that is what to go back to.
+                if Self.audioBeforeRecording == nil { Self.audioBeforeRecording = previous }
             } catch {
+                Self.releaseAudio(identifier)
                 guard sessionID == identifier else { return }
                 fail("Couldn't start recording. Check your microphone and try again.")
                 return
             }
             // Let go (or cancelled) while the session was starting.
             guard !Task.isCancelled, sessionID == identifier, isHolding else {
-                Self.restoreAudioSession(previous)
+                Self.releaseAudio(identifier)
                 return
             }
-            previousAudioConfiguration = previous
+            audioHolder = identifier
             do {
                 if let liveSession {
                     try await liveSession.start(onPreview: onPreview, onError: onError)
@@ -268,6 +285,15 @@ final class VoiceSearch {
         }
     }
 
+    /// Puts the audio session back, unless a later recording has taken it.
+    private static func releaseAudio(_ identifier: UUID) {
+        guard audioOwner == identifier else { return }
+        audioOwner = nil
+        guard let previous = audioBeforeRecording else { return }
+        audioBeforeRecording = nil
+        restoreAudioSession(previous)
+    }
+
     /// Hands the audio back (other apps' sound resumes) and puts the session
     /// back how it was.
     nonisolated private static func restoreAudioSession(_ previous: AudioConfiguration) {
@@ -304,6 +330,8 @@ final class VoiceSearch {
                 live?.discardRecording()
                 isFallingBack = false
                 if sessionID == identifier {
+                    // The words have been handed on (or failed): keep no copy.
+                    transcript = ""
                     recordingURL = nil
                     liveSession = nil
                     operation = nil
@@ -445,9 +473,9 @@ final class VoiceSearch {
         liveSession?.stopInput()
         recorder?.stop()
         recorder = nil
-        if let previousAudioConfiguration {
-            self.previousAudioConfiguration = nil
-            Self.restoreAudioSession(previousAudioConfiguration)
+        if let audioHolder {
+            self.audioHolder = nil
+            Self.releaseAudio(audioHolder)
         }
     }
 
@@ -464,7 +492,8 @@ enum VoiceSearchError: LocalizedError {
     case timedOut(String)
 
     static func mayHaveBeenBilled(_ error: Error) -> Bool {
-        if case .timedOut = error as? VoiceSearchError { true } else { false }
+        if case .timedOut = error as? VoiceSearchError { return true }
+        return (error as? URLError)?.code == .timedOut
     }
 
     var errorDescription: String? {
@@ -537,13 +566,13 @@ private struct VoiceSearchLifecycle: ViewModifier {
             .onChange(of: scenePhase) {
                 if scenePhase != .active { voiceSearch.cancel() }
             }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.didBecomeInactiveNotification)) { notification in
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.didBecomeInactiveNotification).receive(on: DispatchQueue.main)) { notification in
                 if let context = notification.userInfo?[AVAudioSession.deactivationContextKey]
                     as? AVAudioSession.DeactivationContext, context.source == .system {
                     voiceSearch.cancel()
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { notification in
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: DispatchQueue.main)) { notification in
                 if notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
                     == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
                     voiceSearch.cancel()

@@ -211,11 +211,14 @@ final class Dictation {
         case .idle, .preparing, .downloading:
             // Nothing has been said yet.
             speech.cancel()
-        case .recording where speech.hasLivePreview && !words.isEmpty:
+        case .recording where speech.hasLivePreview && !words.isEmpty && !speech.hasFallbackRecording:
             // The words are already on hand.
             speech.cancel()
             keep(words)
         case .recording:
+            // Words so far are kept in case finishing fails; the full text
+            // replaces them when it arrives.
+            if !words.isEmpty { keep(words) }
             // A recording is only transcribed after it ends: end it now and
             // let that finish in the background.
             wasInterrupted = true
@@ -361,6 +364,9 @@ struct DictationMicButton: View {
     var style = Style.floating
     @State private var isPressed: Bool
     @State private var translation = CGSize.zero
+    /// True while a finger is down. Unlike `onEnded`, it also resets when the
+    /// system takes the touch away.
+    @GestureState private var isTouching = false
     private let forcesCancelGuide: Bool
 
     /// `cancelGuidePreview` draws the slide-to-cancel guide as if a finger had
@@ -406,6 +412,7 @@ struct DictationMicButton: View {
         }
         .gesture(
             DragGesture(minimumDistance: 0)
+                .updating($isTouching) { _, touching, _ in touching = true }
                 .onChanged { value in
                     if !isPressed {
                         isPressed = true
@@ -420,6 +427,16 @@ struct DictationMicButton: View {
                     dictation.pressEnded(cancelled: cancelled)
                 }
         )
+        .onChange(of: isTouching) {
+            guard !isTouching else { return }
+            // `onEnded` runs around the same time when the finger lifts; if it
+            // hasn't by the next turn, the touch was taken away instead.
+            Task { @MainActor in
+                if isPressed { abandonPress() }
+            }
+        }
+        // The keyboard went away under the finger and took the mic with it.
+        .onDisappear { if isPressed { abandonPress() } }
         .accessibilityElement()
         .accessibilityLabel("Dictate")
         .accessibilityValue(active ? "Listening" : "")
@@ -427,6 +444,14 @@ struct DictationMicButton: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { dictation.toggle() }
         .accessibilityAction(named: "Cancel dictation") { dictation.cancel() }
+    }
+
+    /// The press ended without the finger lifting: finish as if it had.
+    private func abandonPress() {
+        guard !forcesCancelGuide else { return }
+        isPressed = false
+        translation = .zero
+        dictation.pressEnded()
     }
 
     /// A track from the mic to a target: slide onto the target and let go to
