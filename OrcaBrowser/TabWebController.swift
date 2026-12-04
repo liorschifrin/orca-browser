@@ -338,9 +338,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         )
         // The X pop-up script only acts once it's told the setting is on.
         webView.evaluateJavaScript(XAppPrompt.setScript(enabled: AppSettings.shared.keepsXInBrowser))
-        // Hidden banners often leave the page unable to scroll.
+        // Hidden banners often leave the page unable to scroll, or dimmed.
         if ContentBlocker.shared.hidesBanners(on: webView.url, privateRules: tab?.privateRules) {
-            webView.evaluateJavaScript(CookieBanners.unlockScrollScript)
+            webView.evaluateJavaScript(CookieBanners.cleanUpScript)
         }
     }
 

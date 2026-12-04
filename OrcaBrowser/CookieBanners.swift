@@ -6,8 +6,8 @@ import Foundation
 /// OneTrust, Fides) mostly by clicking "reject" from a script, which WebKit's
 /// content rules can't do. So two things fill the gap here:
 /// - `hideRulesJSON`: plain hide rules for those platforms, built in.
-/// - `unlockScrollScript`: banners that lock the page leave it locked once
-///   hidden. This clears the lock.
+/// - `cleanUpScript`: banners that lock or dim the page leave it locked or
+///   dimmed once hidden. This clears the lock and the dimmer.
 enum CookieBanners {
     /// Hides the banner containers of common consent platforms. Selectors are
     /// ids and classes the platforms use on every site that embeds them.
@@ -42,27 +42,55 @@ enum CookieBanners {
         return data.map { String(decoding: $0, as: UTF8.self) } ?? "[]"
     }()
 
-    /// Clears the scroll lock a banner leaves behind, whenever it shows up in
-    /// the first ten seconds. Pages that fit the screen are left alone unless
-    /// they carry a known lock class: some lock the body on purpose and scroll
+    /// Clears what a hidden banner leaves behind, whenever it shows up in the
+    /// first ten seconds.
+    ///
+    /// The scroll lock: pages that fit the screen are left alone unless they
+    /// carry a known lock class. Some lock the body on purpose and scroll
     /// something inside it, but the consent platforms lock pages that are taller
     /// than the screen too, and report the screen's height while locked.
-    static let unlockScrollScript = """
+    ///
+    /// The dimmer: sites built on Bootstrap show their own cookie banner as a
+    /// Bootstrap modal, which draws the dark tint as a separate element. The
+    /// filter lists hide the modal (`#cookieModal` and the like) but not the
+    /// tint. A modal Bootstrap has opened (it gets `show` or an inline display)
+    /// that still isn't displayed was hidden by a rule, so when no other modal
+    /// is showing, its tint goes too. A modal the user opens is displayed, so
+    /// its tint stays.
+    static let cleanUpScript = """
     (() => {
-      if (window.__unlockBannerScroll) return;
-      window.__unlockBannerScroll = true;
+      if (window.__orcaBannerCleanUp) return;
+      window.__orcaBannerCleanUp = true;
       const root = document.documentElement;
       const lockClasses = ["sp-message-open", "fides-no-scroll", "ot-sdk-lock", "didomi-popup-open", "cmplz-blocked"];
       let queued = false;
+      let finished = false;
       let observedBody = null;
-      const unlock = () => {
+      // Returns whether it removed a dimmer (and Bootstrap's scroll lock with it).
+      const clearDimmer = () => {
+        const dimmers = document.querySelectorAll(".modal-backdrop");
+        if (!dimmers.length) return false;
+        const modals = [...document.querySelectorAll(".modal")];
+        if (modals.some(m => getComputedStyle(m).display !== "none")) return false;
+        const hiddenOpen = modals.some(m => m.classList.contains("show") || (m.style.display && m.style.display !== "none"));
+        if (!hiddenOpen) {
+          // Bootstrap draws the dimmer first and the modal once it has faded in.
+          if (!finished) setTimeout(schedule, 300);
+          return false;
+        }
+        for (const dimmer of dimmers) dimmer.style.setProperty("display", "none", "important");
+        document.body.classList.remove("modal-open");
+        return true;
+      };
+      const cleanUp = () => {
         queued = false;
         const body = document.body;
         if (body && body !== observedBody) {
           observedBody = body;
-          observer.observe(body, { attributes: true, attributeFilter: ["style", "class"] });
+          // childList: Bootstrap adds its dimmer to the end of <body>.
+          observer.observe(body, { attributes: true, attributeFilter: ["style", "class"], childList: true });
         }
-        let locked = false;
+        let locked = body ? clearDimmer() : false;
         for (const element of [root, body]) {
           if (!element) continue;
           for (const name of lockClasses) {
@@ -79,13 +107,13 @@ enum CookieBanners {
         }
       };
       const schedule = () => {
-        if (!queued) { queued = true; requestAnimationFrame(unlock); }
+        if (!queued && !finished) { queued = true; requestAnimationFrame(cleanUp); }
       };
       const observer = new MutationObserver(schedule);
       // Also watches for <body> arriving, which can be later than this script.
       observer.observe(root, { attributes: true, attributeFilter: ["style", "class"], childList: true });
       schedule();
-      setTimeout(() => observer.disconnect(), 10000);
+      setTimeout(() => { finished = true; observer.disconnect(); }, 10000);
     })();
     """
 }
