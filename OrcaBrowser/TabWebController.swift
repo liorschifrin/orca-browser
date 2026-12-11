@@ -170,7 +170,12 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
            action.request.httpMethod?.uppercased() ?? "GET" == "GET",
            let webURL = XNavigation.webURL(forSafariURL: url) ?? XNavigation.webURL(forPromotedLink: url) {
             decisionHandler(.cancel)
-            recoverXNavigation(to: webURL)
+            if XNavigation.webURL(forSafariURL: url) != nil {
+                recoverXNavigation(to: webURL)
+            } else {
+                // A promo link is the user's own tap, so it can't loop.
+                loadXPage(webURL)
+            }
             return
         }
         if AppSettings.shared.opensShortsAsVideos,
@@ -239,8 +244,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             }
             if case .success(let value) = result, let agent = value as? String {
                 xUserAgent = XNavigation.safariUserAgent(from: agent)
-                webView.customUserAgent = xUserAgent
             }
+            // The setting may have been turned off while waiting.
+            webView.customUserAgent = AppSettings.shared.keepsXInBrowser ? xUserAgent : nil
             completion(true)
         }
     }
@@ -256,9 +262,23 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             return
         }
         recoveredXURL = url
+        loadXPage(url)
+    }
+
+    private func loadXPage(_ url: URL) {
         prepareUserAgent(for: url) { [weak self] ready in
             if ready { self?.tab?.load(url) }
         }
+    }
+
+    /// Tells the page script about a setting change, and drops the Safari
+    /// identifier straight away when the setting is turned off.
+    func setKeepsXInBrowser(_ enabled: Bool) {
+        if !enabled {
+            userAgentRequest += 1
+            webView.customUserAgent = nil
+        }
+        webView.evaluateJavaScript(XAppPrompt.setScript(enabled: enabled))
     }
 
     /// `.allow` lets WebKit hand addresses that an installed app claims

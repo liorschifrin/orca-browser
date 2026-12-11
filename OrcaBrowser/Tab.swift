@@ -853,7 +853,7 @@ final class Tab: Identifiable {
 
     /// Applies the Keep X in Orca setting to a page that is already open.
     func setKeepsXInBrowser(_ enabled: Bool) {
-        webView?.evaluateJavaScript(XAppPrompt.setScript(enabled: enabled))
+        controller?.setKeepsXInBrowser(enabled)
     }
 
     /// Applies the Shorts hiding setting to a page that is already open.
@@ -945,10 +945,12 @@ final class Tab: Identifiable {
         endRestoring()
         loadError = LoadError(
             message: nsError.localizedDescription,
-            failedURL: XNavigation.retryURL(
-                failed: nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
-                requested: requestedWebURL ?? url
-            ),
+            failedURL: AppSettings.shared.keepsXInBrowser
+                ? XNavigation.retryURL(
+                    failed: nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+                    requested: requestedWebURL ?? url
+                )
+                : nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
             symbol: nsError.domain == NSURLErrorDomain && [NSURLErrorNotConnectedToInternet,
                 NSURLErrorNetworkConnectionLost, NSURLErrorCannotConnectToHost,
                 NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(nsError.code)

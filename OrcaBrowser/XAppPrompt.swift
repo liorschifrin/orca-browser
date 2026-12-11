@@ -7,8 +7,16 @@ enum XAppPrompt {
     static let source = """
     (() => {
       if (!["x.com", "www.x.com", "twitter.com", "www.twitter.com"].includes(location.hostname)) return;
+      const hidden = new Map();
       const dismiss = () => {
-        if (window.__keepXInBrowser !== true) return;
+        if (window.__keepXInBrowser !== true) {
+          for (const [panel, display] of hidden) {
+            if (display) panel.style.setProperty("display", display[0], display[1]);
+            else panel.style.removeProperty("display");
+          }
+          hidden.clear();
+          return;
+        }
         for (const dialog of document.querySelectorAll('[role="dialog"]:not([data-state="closed"])')) {
           if (!dialog.querySelector('a[href*="launch_app_store"]')) continue;
           if (dialog.querySelector('article, [role="article"]')) continue;
@@ -19,6 +27,9 @@ enum XAppPrompt {
           if (heading?.textContent.trim() !== "See all the replies") continue;
           if (panel.querySelector('article, [role="article"]')) continue;
           if (!panel.querySelector('a[href*="launch_app_store"]')) continue;
+          if (hidden.has(panel)) continue;
+          const value = panel.style.getPropertyValue("display");
+          hidden.set(panel, value ? [value, panel.style.getPropertyPriority("display")] : null);
           panel.style.setProperty("display", "none", "important");
         }
       };
