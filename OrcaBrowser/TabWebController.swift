@@ -40,6 +40,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         configuration.userContentController.addUserScript(BackgroundPlayback.userScript)
         configuration.userContentController.addUserScript(PlaybackControl.userScript)
         configuration.userContentController.addUserScript(VideoFullscreen.userScript)
+        configuration.userContentController.addUserScript(YouTubeSplitPlayer.userScript)
         configuration.userContentController.addUserScript(YouTubeHeader.userScript(
             hidesOpenApp: AppSettings.shared.hidesOpenApp, showsTools: AppSettings.shared.showsHeaderTools
         ))

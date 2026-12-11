@@ -24,6 +24,7 @@ final class PrivateSession {
 final class IncognitoWindow {
     var tabs: [Tab] = []
     var selectedTabID: Tab.ID
+    var splits: [TabSplit] = []
     private(set) var session: PrivateSession
 
     /// The clipboard's change count when the window was last entered; nil
@@ -46,6 +47,7 @@ final class IncognitoWindow {
     func close() {
         for tab in tabs { tab.teardown() }
         tabs = []
+        splits = []
         session.wipe()
     }
 

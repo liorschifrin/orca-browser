@@ -16,6 +16,8 @@ struct BottomBar: View {
     /// Called when the site settings caret in the address bar is tapped.
     let onSiteMenu: () -> Void
     let onShowTabs: () -> Void
+    /// What holding the tabs button offers.
+    let splitActions: SplitActions
     /// Called when the build stamp is pressed and held.
     let onShowBuildNotes: () -> Void
     /// Called with the selected destination address for a finished voice search.
@@ -32,6 +34,7 @@ struct BottomBar: View {
             VStack(spacing: 2) {
                 HStack(spacing: 12) {
                     TabSwitcherButton(count: tabCount, action: onShowTabs)
+                        .contextMenu { splitMenu }
 
                     #if DEBUG
                     if AppSettings.shared.showDebugStats {
@@ -86,6 +89,19 @@ struct BottomBar: View {
                 },
             including: showHistory ? .subviews : .all
         )
+    }
+
+    @ViewBuilder
+    private var splitMenu: some View {
+        if splitActions.isSplit {
+            Button("Swap Pages", systemImage: "arrow.up.arrow.down", action: splitActions.onSwap)
+            Button("End Split", systemImage: "rectangle", action: splitActions.onEnd)
+        } else if !tab.isBlank {
+            if let name = splitActions.candidateName {
+                Button("Split with \(name)", systemImage: "rectangle.split.1x2", action: splitActions.onSplitWithCandidate)
+            }
+            Button("New Tab in Split", systemImage: "plus.rectangle", action: splitActions.onNewTabInSplit)
+        }
     }
 
     /// Follows the debug settings switch. Release builds have no switch, so a
@@ -158,6 +174,17 @@ struct BottomBar: View {
             .accessibilityLabel(tab.isLoading ? "Stop" : "Reload")
         }
     }
+}
+
+/// The split screen choices for the current tab.
+struct SplitActions {
+    let isSplit: Bool
+    /// The last used tab that could share the screen.
+    let candidateName: String?
+    let onSplitWithCandidate: () -> Void
+    let onNewTabInSplit: () -> Void
+    let onSwap: () -> Void
+    let onEnd: () -> Void
 }
 
 /// Copies the page address to the clipboard, with a brief checkmark.
