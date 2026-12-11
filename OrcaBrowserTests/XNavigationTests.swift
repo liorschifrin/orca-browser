@@ -114,11 +114,12 @@ struct XNavigationTests {
         #expect(tab.loadError?.symbol == "wifi.exclamationmark")
     }
 
-    @MainActor @Test func failedBlobRetriesItselfNotAnEarlierPage() {
+    @MainActor @Test(arguments: ["https://example.com/files", "https://x.com/NASA"])
+    func failedBlobRetriesItselfNotAnEarlierPage(previous: String) {
         let tab = Tab()
         defer { tab.teardown() }
         let blob = URL(string: "blob:https://example.com/1234")!
-        tab.pageWillNavigate(to: URL(string: "https://example.com/files")!)
+        tab.pageWillNavigate(to: URL(string: previous)!)
         tab.pageDidFail(NSError(domain: NSURLErrorDomain, code: NSURLErrorUnsupportedURL,
             userInfo: [NSURLErrorFailingURLErrorKey: blob]), beforeCommit: true)
         #expect(tab.loadError?.failedURL == blob)
@@ -128,6 +129,6 @@ struct XNavigationTests {
         let key = { XNavigation.destinationKey(URL(string: $0)!) }
         #expect(key("https://x.com/NASA?ct=rw-null") == key("https://x.com/NASA"))
         #expect(key("https://x.com/search?q=one") != key("https://x.com/search?q=two"))
-        #expect(key("https://x.com/search?q=one&t=abc") == key("https://x.com/search?q=one"))
+        #expect(key("https://x.com/search?q=one&t=abc&ref_src=tw") == key("https://x.com/search?q=one"))
     }
 }
