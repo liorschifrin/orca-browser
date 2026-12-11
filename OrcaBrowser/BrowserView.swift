@@ -46,7 +46,7 @@ struct BrowserView: View {
     @State private var debugStatsHome = CGRect.zero
     #endif
     @State private var switcherReloadTrigger = 0
-    @State private var isShowingSettings = false
+    @State private var settingsPanel = SettingsPanelModel()
     @State private var isShowingHistory = false
     @State private var isShowingArchive = false
     /// Tabs were added while History was open; the switcher catches up when it closes.
@@ -160,6 +160,9 @@ struct BrowserView: View {
                 )
                 .id(peek.tab.id)
             }
+
+            // Opened from the switcher's gear, which stays usable below it.
+            SettingsPanel(model: settingsPanel, settings: settings, bottomInset: barHeight)
 
             // Always in the view tree, just invisible when closed. A text
             // field that already exists can take the keyboard instantly;
@@ -425,9 +428,6 @@ struct BrowserView: View {
             Text(shown.dialog.message)
         }
         .onChange(of: [dialogTab?.dialog?.id, shownDialog?.dialog.id, shownDialog?.tab.dialog?.id]) { updateShownDialog() }
-        .sheet(isPresented: $isShowingSettings) {
-            SettingsView(settings: settings, onDone: { isShowingSettings = false })
-        }
         // Every so often, unload tabs that have sat unused for a while.
         .task {
             PerformanceTrace.signposter.emitEvent("Browser shell mounted")
@@ -869,11 +869,22 @@ struct BrowserView: View {
                         voiceQuery: voiceQuery,
                         onVoiceSearch: openVoiceQuery,
                         isInIncognitoWindow: store.space == .incognito,
-                        onToggleIncognito: toggleIncognito,
-                        onArchive: { isShowingArchive = true },
-                        onHistory: { isShowingHistory = true },
-                        onSettings: { isShowingSettings = true }
+                        onToggleIncognito: {
+                            closeSettings()
+                            toggleIncognito()
+                        },
+                        onArchive: {
+                            closeSettings()
+                            isShowingArchive = true
+                        },
+                        onHistory: {
+                            closeSettings()
+                            isShowingHistory = true
+                        },
+                        settingsPanel: settingsPanel
                     )
+                    // Its list of settings pages opens over the Undo button.
+                    .zIndex(1)
                     // `barHeight` was measured after the browser bar's negative
                     // bottom padding, so this lands the button row exactly
                     // where the browser bar's is. No padding of its own.
@@ -997,6 +1008,7 @@ struct BrowserView: View {
 
     /// New tabs start with the previous search or entry selected.
     private func openSearch(editing url: URL? = nil, inSplit: Bool = false) {
+        closeSettings()
         InteractionBudget.shared.interacted()
         searchOpensInSplit = inSplit
         editingURL = url
@@ -1029,7 +1041,13 @@ struct BrowserView: View {
         isSwitching = true
     }
 
+    private func closeSettings() {
+        guard settingsPanel.isOpen else { return }
+        withAnimation(SettingsPanel.motion(opening: false)) { settingsPanel.close() }
+    }
+
     private func closeSwitcher() {
+        closeSettings()
         withAnimation(.easeOut(duration: 0.15)) {
             isSwitching = false
             barMix = 0

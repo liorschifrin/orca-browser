@@ -2,51 +2,46 @@ import SwiftUI
 
 /// Every OpenAI dictation request on this device, with what it cost.
 struct OpenAIRequestHistoryView: View {
+    let onOpen: (OpenAIRequest.ID) -> Void
     private let log = OpenAIRequestLog.shared
-    @State private var isConfirmingClear = false
+    @Environment(\.showsSettingsHelp) private var showsHelp
 
     var body: some View {
         List {
-            if log.requests.isEmpty {
-                ContentUnavailableView(
-                    "No requests yet",
-                    systemImage: "waveform",
-                    description: Text("Dictate with OpenAI and each request shows up here.")
-                )
-                .listRowBackground(Color.clear)
-            } else {
-                Section {
-                    LabeledContent("Requests", value: log.requests.count.formatted())
-                    LabeledContent("Estimated cost", value: log.totalCost.formattedAsDictationCost)
-                } footer: {
-                    Text("Costs are estimates from audio length and OpenAI's per-minute price for the model. Your OpenAI usage page has the real bill. Requests OpenAI refused cost nothing; ones it was too slow to answer are counted, since they may still be billed, and recordings you cancel before releasing aren't listed. Incognito never uses OpenAI. The newest \(OpenAIRequestLog.limit) are kept.")
+            Section {
+                VStack(spacing: 0) {
+                    SettingsValue("Requests", log.requests.count.formatted())
+                    Divider().padding(.leading, 14)
+                    SettingsValue("Estimated cost", log.totalCost.formattedAsDictationCost)
+                    Divider().padding(.leading, 14)
+                    SettingsClearRow(title: "Clear request history", options: [("Clear all", { log.clear() })])
                 }
-                Section {
-                    ForEach(log.requests) { request in
-                        NavigationLink {
-                            OpenAIRequestDetailView(request: request)
-                        } label: {
-                            OpenAIRequestRow(request: request)
-                        }
+                .listRowInsets(EdgeInsets())
+                if showsHelp {
+                    Text("Costs are estimates from audio length and OpenAI's per-minute price. Your OpenAI usage page has the real bill, and clearing this list doesn't change it. Requests OpenAI refused cost nothing; ones it was too slow to answer are counted, since they may still be billed. Recordings you cancel aren't listed. The newest \(OpenAIRequestLog.limit) are kept.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .listRowBackground(SettingsColors.group)
+            Section {
+                ForEach(log.requests) { request in
+                    Button { onOpen(request.id) } label: {
+                        OpenAIRequestRow(request: request)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(.rect)
                     }
-                    .onDelete { log.remove(at: $0) }
+                    .buttonStyle(.plain)
                 }
+                .onDelete { log.remove(at: $0) }
             }
+            .listRowBackground(SettingsColors.group)
         }
-        .navigationTitle("Request history")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if !log.requests.isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Clear", role: .destructive) { isConfirmingClear = true }
-                }
-            }
-        }
-        .confirmationDialog("Clear request history", isPresented: $isConfirmingClear, titleVisibility: .visible) {
-            Button("Clear request history", role: .destructive) { log.clear() }
-        } message: {
-            Text("This only clears the list in Orca. It doesn't change your OpenAI usage.")
-        }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(10)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.horizontal, 12, for: .scrollContent)
+        .contentMargins(.vertical, 2, for: .scrollContent)
     }
 }
 
@@ -78,60 +73,54 @@ private struct OpenAIRequestRow: View {
     }
 }
 
-private struct OpenAIRequestDetailView: View {
+/// One request: what came back, and everything that was sent.
+struct OpenAIRequestDetail: View {
     let request: OpenAIRequest
 
     var body: some View {
-        Form {
-            Section {
-                if let transcript = request.transcript {
-                    Text(transcript).textSelection(.enabled)
-                } else {
-                    Text(request.error ?? "").foregroundStyle(.red).textSelection(.enabled)
-                }
-            } header: {
-                Text(request.transcript == nil ? "Error" : request.fellBack == true ? "Text (on-device)" : "Text")
+        SettingsGroup {
+            if let transcript = request.transcript {
+                text(transcript)
+            } else {
+                text(request.error ?? "").foregroundStyle(.red)
             }
             if request.fellBack == true, let error = request.error {
-                Section {
-                    Text(error).foregroundStyle(.orange).textSelection(.enabled)
-                } header: {
-                    Text("What went wrong with OpenAI")
-                } footer: {
-                    Text("The words above came from Apple's on-device speech instead.")
-                }
-            }
-            Section("Request") {
-                LabeledContent("When", value: request.date.formatted(date: .abbreviated, time: .standard))
-                LabeledContent("Mode", value: request.mode.title)
-                LabeledContent("Model", value: request.model)
-                if let languages = request.languages {
-                    LabeledContent("Languages", value: OpenAIDictationLanguage.summary(of: languages))
-                }
-                LabeledContent("Audio", value: "\(request.audioSeconds.formatted(.number.precision(.fractionLength(1)))) s")
-                LabeledContent("Estimated cost", value: request.cost.formattedAsDictationCost)
-                LabeledContent("Time to text", value: "\(request.latency.formatted(.number.precision(.fractionLength(1)))) s")
-                if request.mode == .live {
-                    LabeledContent("Delay", value: request.delay?.title ?? "Model default")
-                }
-            }
-            Section("Context sent") {
-                if request.prompt.isEmpty && request.keywords.isEmpty {
-                    Text("No prompt or keywords").foregroundStyle(.secondary)
-                }
-                if !request.prompt.isEmpty {
-                    LabeledContent("Prompt") { Text(request.prompt).textSelection(.enabled) }
-                }
-                if !request.keywords.isEmpty {
-                    LabeledContent("Keywords") {
-                        Text(request.keywords.joined(separator: "\n"))
-                            .multilineTextAlignment(.trailing)
-                            .textSelection(.enabled)
-                    }
+                VStack(alignment: .leading, spacing: 0) {
+                    text(error).foregroundStyle(.orange)
+                    SettingsNote("The words above came from Apple's on-device speech instead.")
+                        .padding(.bottom, 12)
                 }
             }
         }
-        .navigationTitle(request.date.formatted(date: .omitted, time: .shortened))
-        .navigationBarTitleDisplayMode(.inline)
+        SettingsGroup {
+            SettingsValue("When", request.date.formatted(date: .abbreviated, time: .standard))
+            SettingsValue("Mode", request.mode.title)
+            SettingsValue("Model", request.model)
+            if let languages = request.languages {
+                SettingsValue("Languages", OpenAIDictationLanguage.summary(of: languages))
+            }
+            SettingsValue("Audio", "\(request.audioSeconds.formatted(.number.precision(.fractionLength(1)))) s")
+            SettingsValue("Estimated cost", request.cost.formattedAsDictationCost)
+            SettingsValue("Time to text", "\(request.latency.formatted(.number.precision(.fractionLength(1)))) s")
+            if request.mode == .live {
+                SettingsValue("Delay", request.delay?.title ?? "Model default")
+            }
+        }
+        if request.prompt.isEmpty && request.keywords.isEmpty {
+            SettingsNote("Sent without a prompt or keywords.")
+        } else {
+            SettingsGroup {
+                if !request.prompt.isEmpty { SettingsValue("Prompt", request.prompt) }
+                if !request.keywords.isEmpty { SettingsValue("Keywords", request.keywords.joined(separator: "\n")) }
+            }
+        }
+    }
+
+    private func text(_ text: String) -> some View {
+        Text(text)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
     }
 }
