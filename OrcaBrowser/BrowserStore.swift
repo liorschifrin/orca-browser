@@ -95,6 +95,19 @@ final class BrowserStore {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.pictureInPictureRestoreTapped() }
         }
+        NetworkStatus.shared.onReconnect = { [weak self] in self?.retryConnectionFailures() }
+    }
+
+    /// The internet is back: pages that failed for lack of it load again.
+    /// Only tabs (and held-link previews) with a live page, so unloaded tabs
+    /// stay unloaded, and only plain page loads: a form that was sending
+    /// data waits for Try Again.
+    /// A tab already loading something else (going back) is left to it.
+    private func retryConnectionFailures() {
+        for tab in liveTabs where !tab.isLoading {
+            guard let error = tab.loadError, error.connectionProblem != nil, error.retriesSafely else { continue }
+            tab.retryFailedLoad()
+        }
     }
 
     func restoreSession() async {
