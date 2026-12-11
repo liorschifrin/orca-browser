@@ -150,7 +150,7 @@ final class AppSettings {
     }
 
     /// Shows the playback controls above the bottom bar on YouTube watch
-    /// pages. On by default.
+    /// pages and pages with a YouTube player in them. On by default.
     var showsPlaybackBar: Bool {
         didSet { defaults.set(showsPlaybackBar, forKey: Self.showsPlaybackBarKey) }
     }

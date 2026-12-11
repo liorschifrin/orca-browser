@@ -678,17 +678,54 @@ final class Tab: Identifiable {
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
             guard let self, UIApplication.shared.applicationState != .background,
-                  let playing = try? await webView?.evaluateJavaScript(
-                      "[...document.querySelectorAll('video')].some(v => !v.paused)"
-                  ) as? Bool, playing
+                  await isPlayingVideo()
             else { return }
             onPictureInPictureReturn?()
         }
     }
 
-    /// What the page's video is doing, reported by its script. The playback
-    /// bar shows while a watch page video is available.
-    var playback = PlaybackControl.State()
+    /// Whether a video is playing in the page, or in a YouTube player in it.
+    private func isPlayingVideo() async -> Bool {
+        for frame in playerFrames {
+            let playing = try? await webView?.callAsyncJavaScript(
+                "return [...document.querySelectorAll('video')].some(v => !v.paused)",
+                arguments: [:], in: frame, contentWorld: .page
+            ) as? Bool
+            if playing == true { return true }
+        }
+        return false
+    }
+
+    /// What the video the playback bar controls is doing, reported by its
+    /// script. The bar shows while one is available.
+    private(set) var playback = PlaybackControl.State()
+    /// The same for just the page's own video, on a YouTube watch page.
+    @ObservationIgnored private var pagePlayback = PlaybackControl.State()
+    /// YouTube players inside the page.
+    @ObservationIgnored private var embeds = EmbeddedPlayers<WKFrameInfo>()
+
+    /// The page's own video comes first, then the players inside it.
+    private func updatePlayback() {
+        let state = pagePlayback.isAvailable ? pagePlayback : embeds.current?.state ?? PlaybackControl.State()
+        if state != playback { playback = state }
+    }
+
+    /// Everywhere a video can be: the page itself (nil) and the YouTube
+    /// players inside it.
+    private var playerFrames: [WKFrameInfo?] { [nil] + embeds.players.map(\.frame) }
+
+    private func runInPlayers(_ script: String) {
+        for frame in playerFrames {
+            webView?.callAsyncJavaScript(script, arguments: [:], in: frame, in: .page) { _ in }
+        }
+    }
+
+    /// A YouTube player inside the page reported its video.
+    func embedReported(_ state: PlaybackControl.State, from embed: PlaybackControl.Embed, frame: WKFrameInfo) {
+        embeds.report(state, from: embed, frame: frame)
+        updatePlayback()
+    }
+
     /// The chapters list is open (the top bar's chapters button was tapped).
     var isShowingChapters = false
 
@@ -713,7 +750,8 @@ final class Tab: Identifiable {
     /// The page reported its video. A video the page has no sponsor segments
     /// for yet (a new one, or the page reloaded) gets them from SponsorBlock.
     func playbackReported(_ state: PlaybackControl.State) {
-        playback = state
+        pagePlayback = state
+        updatePlayback()
         guard AppSettings.shared.showsSponsorSkip, state.isAvailable, let id = state.videoID,
               SponsorBlock.isVideoID(id), state.sponsorsVideoID != id, sponsorTaskVideoID != id else { return }
         sponsorTask?.cancel()
@@ -740,11 +778,20 @@ final class Tab: Identifiable {
     func sponsorSettingChanged() {
         sponsorTask?.cancel()
         sponsorTaskVideoID = nil
-        if AppSettings.shared.showsSponsorSkip { playbackReported(playback) }
+        if AppSettings.shared.showsSponsorSkip { playbackReported(pagePlayback) }
     }
 
     func send(_ command: PlaybackControl.Command) {
-        webView?.callAsyncJavaScript("return " + command.script, arguments: [:], in: nil, in: .page) { _ in }
+        let embed = pagePlayback.isAvailable ? nil : embeds.current
+        webView?.callAsyncJavaScript(
+            "return " + command.script, arguments: [:], in: embed?.frame, in: .page
+        ) { [weak self] result in
+            // The page took the player away without it saying so.
+            guard let embed, case .failure(let error) = result,
+                  (error as? WKError)?.code == .javaScriptInvalidFrameTarget else { return }
+            self?.embeds.remove(embed.id)
+            self?.updatePlayback()
+        }
     }
 
     @ObservationIgnored private var pictureInPictureRestoredAt = Date.distantPast
@@ -753,20 +800,20 @@ final class Tab: Identifiable {
     /// is told so it can keep the video playing.
     func pictureInPictureRestoreTapped() {
         pictureInPictureRestoredAt = .now
-        webView?.evaluateJavaScript("window.__orcaPictureInPictureRestoring && window.__orcaPictureInPictureRestoring()")
+        runInPlayers("window.__orcaPictureInPictureRestoring?.()")
     }
 
     /// Puts a video that's in picture in picture back in the page. Not just
     /// after "return to app", which is already doing that.
     func exitPictureInPicture() {
         guard isInPictureInPicture, Date.now.timeIntervalSince(pictureInPictureRestoredAt) > 3 else { return }
-        webView?.callAsyncJavaScript("return window.__orcaExitPictureInPicture?.()", arguments: [:], in: nil, in: .page) { _ in }
+        runInPlayers("window.__orcaExitPictureInPicture?.()")
     }
 
     /// Pauses a video on the page, unless it's in picture in picture. Used when
     /// you switch away from the tab.
     func pauseVideos() {
-        webView?.evaluateJavaScript("window.__orcaPauseVideos && window.__orcaPauseVideos()")
+        runInPlayers("window.__orcaPauseVideos?.()")
     }
 
     func pageDidFinish() {
@@ -798,7 +845,9 @@ final class Tab: Identifiable {
     /// be replaced. A good moment to drop any old error.
     func pageDidCommit() {
         hasCommittedPage = true
-        playback = PlaybackControl.State()
+        pagePlayback = PlaybackControl.State()
+        embeds = EmbeddedPlayers()
+        updatePlayback()
         sponsorTask?.cancel()
         sponsorTaskVideoID = nil
         snapshotsStarted += 1

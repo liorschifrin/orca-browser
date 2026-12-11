@@ -17,7 +17,7 @@ A fast, gesture-driven web browser for iPhone, built with SwiftUI and WebKit. In
 
 ### Site specific features
 - **YouTube**
-  - Playback controls above the bottom bar on watch pages: back/forward 10 seconds, play/pause, speed (0.25×–4×), quality, captions, picture in picture and fullscreen.
+  - Playback controls above the bottom bar on watch pages, and on any site with a YouTube video in it: back/forward 10 seconds, play/pause, speed (0.25×–16×), quality, captions, picture in picture and fullscreen.
   - A top bar with the time (`1:23 / 12:34`) and a chapters list.
   - Picture in picture and background play work, even without YouTube premium.
   - Options to hide Shorts and to open them in the normal player.

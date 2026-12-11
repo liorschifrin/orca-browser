@@ -453,7 +453,7 @@ struct BrowserView: View {
     }
 
     /// Room the playback bar takes above the bottom bar: none unless the
-    /// current tab is on a watch page.
+    /// current tab has a YouTube video to control.
     private var playbackBarHeight: CGFloat {
         settings.showsPlaybackBar && store.selectedTab?.playback.isAvailable == true ? PlaybackBar.height : 0
     }

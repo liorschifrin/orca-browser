@@ -44,6 +44,7 @@ struct SponsorBlockTests {
         let context = JSContext()!
         context.evaluateScript("""
         var window = this;
+        var top = this;
         var reports = [];
         window.webkit = { messageHandlers: { orcaPlayback: { postMessage: s => reports.push(s) } } };
         var location = { hostname: 'm.youtube.com', pathname: '/watch', search: '?v=abc' };

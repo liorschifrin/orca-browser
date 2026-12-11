@@ -1,11 +1,11 @@
 import SwiftUI
 
 /// The playback controls above the bottom bar, shown while the current tab is
-/// on a YouTube watch page. The page is made shorter to leave room for it.
+/// on a YouTube watch page or a page with a YouTube player in it. The page is made shorter to leave room for it.
 struct PlaybackBar: View {
     static let height: CGFloat = 44
     /// Bottom row first.
-    private static let rates = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3, 4]
+    private static let rates = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3, 4, 8, 16]
 
     let tab: Tab
     var body: some View {

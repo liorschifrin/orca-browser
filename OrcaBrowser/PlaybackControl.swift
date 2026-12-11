@@ -1,9 +1,10 @@
 import WebKit
 
-/// Playback controls for the video on YouTube watch pages.
+/// Playback controls for YouTube videos: the one on a watch page, and the
+/// ones other sites embed.
 ///
-/// A user script in the page reports whether there's a watch page video and
-/// whether it's playing, and at what speed (`State`), and offers the controls
+/// A user script in the page reports whether there's a video and whether
+/// it's playing, and at what speed (`State`), and offers the controls
 /// the native `PlaybackBar` calls (`Command`). The bar is native, above the
 /// bottom bar, and the page is made shorter to leave room for it.
 ///
@@ -11,8 +12,11 @@ import WebKit
 /// picture and fullscreen only for a tap, and calls the app makes with no tap
 /// (leaving the app, say) are refused.
 ///
-/// Only the top-level page, and only `/watch` pages: Shorts and embedded
-/// players don't get a bar. YouTube changes its markup often, so the video
+/// An embedded player is a frame of its own inside the site's page, so the
+/// script runs in that frame, and commands are sent to it there. A page can
+/// hold several: `EmbeddedPlayers` picks the one the bar controls.
+///
+/// Shorts don't get a bar. YouTube changes its markup often, so the video
 /// lookup may need updating.
 enum PlaybackControl {
     /// The page reports here.
@@ -45,7 +49,7 @@ enum PlaybackControl {
     }
 
     struct State: Equatable {
-        /// There's a watch page video to control.
+        /// There's a video to control.
         var isAvailable = false
         var isPaused = true
         var rate = 1.0
@@ -118,19 +122,50 @@ enum PlaybackControl {
         }
     }
 
+    /// Which embedded player a report is from; nil for a watch page's.
+    struct Embed {
+        let id: String
+        /// At least half of it is in view.
+        let isOnScreen: Bool
+
+        init?(message body: Any) {
+            guard let body = body as? [String: Any], let id = body["embedId"] as? String else { return nil }
+            self.id = id
+            isOnScreen = body["onScreen"] as? Bool ?? false
+        }
+    }
+
+    /// The hosts YouTube's pages and embedded players come from.
+    static func isYouTube(host: String) -> Bool {
+        let host = host.lowercased()
+        return ["youtube.com", "youtube-nocookie.com"].contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
     static var userScript: WKUserScript {
         WKUserScript(source: source, injectionTime: .atDocumentStart,
-                     forMainFrameOnly: true, in: .page)
+                     forMainFrameOnly: false, in: .page)
     }
 
     static let source = """
     (() => {
-      if (!/(^|\\.)youtube\\.com$/.test(location.hostname)) return;
+      if (!/(^|\\.)youtube(-nocookie)?\\.com$/.test(location.hostname)) return;
+      // A player in another site's page (or opened by itself).
+      const isEmbed = /^\\/embed(\\/|$)/.test(location.pathname);
+      if (!isEmbed && window.top !== window) return;
 
       const isWatchPage = () => location.pathname === '/watch';
-      const mainVideo = () =>
-        document.querySelector('.player-container video.html5-main-video') ||
-        document.querySelector('.player-container video');
+      const mainVideo = () => isEmbed
+        ? document.querySelector('video.html5-main-video') || document.querySelector('video')
+        : document.querySelector('.player-container video.html5-main-video') ||
+          document.querySelector('.player-container video');
+      // Pages also hide tiny players, for sound or tracking; leave those be.
+      const isEmbedShown = () => window.innerWidth >= 160 && window.innerHeight >= 90 &&
+        !document.querySelector('.ytp-error');
+      const currentVideo = () => (isEmbed ? isEmbedShown() : isWatchPage()) ? mainVideo() : null;
+
+      // Which player this is among the page's, and whether it's in view.
+      const embedId = isEmbed ? Math.random().toString(36).slice(2) : null;
+      let isOnScreen = false;
 
       // The speed picked in the app, kept for the next video: YouTube resets
       // it whenever a video loads.
@@ -198,7 +233,7 @@ enum PlaybackControl {
       window.__orcaChapters = chapters;
 
       const originalFetch = window.fetch;
-      if (originalFetch) {
+      if (originalFetch && !isEmbed) {
         window.fetch = function (...args) {
           const result = originalFetch.apply(this, args);
           try {
@@ -224,6 +259,9 @@ enum PlaybackControl {
                    playingQuality: QUALITY_ORDER.includes(playing) ? playing : null };
         } catch (e) { return { qualities: [], quality: 'auto', playingQuality: null }; }
       };
+      // YouTube loads too little ahead to keep up with these speeds in HD, and
+      // the video keeps stopping, so Auto stays at 360p or below for them.
+      const isVeryFast = () => chosenRate >= 8;
       const applyQuality = quality => {
         const player = ytPlayer();
         if (!player) return;
@@ -233,7 +271,7 @@ enum PlaybackControl {
             player.setPlaybackQuality?.(quality);
           } else {
             // Any quality, so the player picks as it does by default.
-            player.setPlaybackQualityRange?.('tiny', 'highres');
+            player.setPlaybackQualityRange?.('tiny', isVeryFast() ? 'medium' : 'highres');
           }
         } catch (e) {}
       };
@@ -271,12 +309,12 @@ enum PlaybackControl {
       };
 
       const report = () => {
-        const video = isWatchPage() ? mainVideo() : null;
+        const video = currentVideo();
         if (video && !watched.has(video)) {
           watched.add(video);
           const reapply = () => setTimeout(() => {
             if (chosenRate !== null && video.playbackRate !== chosenRate) video.playbackRate = chosenRate;
-            if (chosenQuality) applyQuality(chosenQuality);
+            if (chosenQuality || isVeryFast()) applyQuality(chosenQuality);
           }, 0);
           video.addEventListener('loadstart', reapply);
           video.addEventListener('loadedmetadata', reapply);
@@ -288,11 +326,12 @@ enum PlaybackControl {
         const sponsor = activeSponsor(video);
         const state = video
           ? { available: true, paused: video.paused, rate: video.playbackRate, ...captionState(), ...qualityState(),
-              chapters: chapters(), videoId: currentVideoId(), sponsorsFor: sponsors.id,
+              chapters: isEmbed ? [] : chapters(), videoId: isEmbed ? null : currentVideoId(), sponsorsFor: sponsors.id,
               sponsorSecondsLeft: sponsor ? Math.ceil(sponsor[1] - video.currentTime) : null }
           : { available: false, paused: true, rate: 1, hasCaptions: false, captionsOn: false,
               qualities: [], quality: 'auto', playingQuality: null, chapters: [],
               videoId: null, sponsorsFor: null, sponsorSecondsLeft: null };
+        if (isEmbed) Object.assign(state, { embedId, onScreen: isOnScreen });
         const text = JSON.stringify(state);
         if (text === lastReport) return;
         lastReport = text;
@@ -305,16 +344,28 @@ enum PlaybackControl {
         try { action(video); } catch (e) {}
         report();
       };
+      // An embedded player has no video loaded until you first play it.
+      const isLoaded = video => !isEmbed || !!video.currentSrc;
 
       window.__orcaPlayback = {
         seek: seconds => withVideo(video => {
+          if (!isLoaded(video)) return;
           const end = isFinite(video.duration) ? video.duration : Infinity;
           video.currentTime = Math.max(0, Math.min(end, video.currentTime + seconds));
         }),
         seekTo: seconds => withVideo(video => { video.currentTime = Math.max(0, seconds); }),
         time: () => mainVideo()?.currentTime ?? 0,
-        togglePlay: () => withVideo(video => { video.paused ? video.play() : video.pause(); }),
-        setRate: rate => withVideo(video => { chosenRate = rate; video.playbackRate = rate; }),
+        togglePlay: () => withVideo(video => {
+          if (!isLoaded(video)) ytPlayer()?.playVideo?.();
+          else if (video.paused) video.play();
+          else video.pause();
+        }),
+        setRate: rate => withVideo(video => {
+          const wasVeryFast = isVeryFast();
+          chosenRate = rate;
+          video.playbackRate = rate;
+          if (!chosenQuality && isVeryFast() !== wasVeryFast) applyQuality(null);
+        }),
         // Tries YouTube's toggle, then choosing a caption track directly, then
         // pressing its own CC button, stopping as soon as captions change.
         toggleCaptions: () => withVideo(() => {
@@ -362,8 +413,75 @@ enum PlaybackControl {
         }),
       };
 
+      if (isEmbed) {
+        // Compares with the whole page's view, not just this frame's. The body,
+        // since the player leaves the root element with no height.
+        const visibility = new IntersectionObserver(entries => {
+          isOnScreen = entries[entries.length - 1].intersectionRatio >= 0.5;
+          report();
+        }, { threshold: [0, 0.5] });
+        document.addEventListener('DOMContentLoaded', () => visibility.observe(document.body));
+        // The page took the player away, or is being left.
+        window.addEventListener('pagehide', () => {
+          window.webkit?.messageHandlers?.\(messageName)?.postMessage({ available: false, embedId });
+        });
+        // Back to a page kept in memory: the app has forgotten the player.
+        window.addEventListener('pageshow', event => {
+          if (event.persisted) setTimeout(() => { lastReport = ''; report(); }, 500);
+        });
+      }
+
       // The site changes pages without reloading, so check on a timer too.
       setInterval(report, 500);
     })();
     """
+}
+
+/// The YouTube players embedded in a page, and which one the playback bar
+/// controls. `Frame` is how to reach one (WebKit's `WKFrameInfo`).
+struct EmbeddedPlayers<Frame> {
+    struct Player {
+        let id: String
+        var frame: Frame
+        var state: PlaybackControl.State
+        var isOnScreen: Bool
+        /// Counts up with each start, so the highest started last; 0 when it
+        /// hasn't played.
+        var lastStart = 0
+    }
+
+    private(set) var players: [Player] = []
+    private var starts = 0
+
+    mutating func report(_ state: PlaybackControl.State, from embed: PlaybackControl.Embed, frame: Frame) {
+        guard state.isAvailable else { return remove(embed.id) }
+        let index = players.firstIndex { $0.id == embed.id } ?? players.endIndex
+        let wasPaused = index == players.endIndex || players[index].state.isPaused
+        if index == players.endIndex {
+            players.append(Player(id: embed.id, frame: frame, state: state, isOnScreen: embed.isOnScreen))
+        } else {
+            players[index].frame = frame
+            players[index].state = state
+            players[index].isOnScreen = embed.isOnScreen
+        }
+        if wasPaused, !state.isPaused {
+            starts += 1
+            players[index].lastStart = starts
+        }
+    }
+
+    mutating func remove(_ id: String) {
+        players.removeAll { $0.id == id }
+    }
+
+    /// The one that's playing; with none playing, the one in view; otherwise
+    /// any. Of several, the one that started last, or the first in the page.
+    var current: Player? {
+        for candidates in [players.filter { !$0.state.isPaused }, players.filter(\.isOnScreen), players] {
+            if let last = candidates.map(\.lastStart).max() {
+                return candidates.first { $0.lastStart == last }
+            }
+        }
+        return nil
+    }
 }
