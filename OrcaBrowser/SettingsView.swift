@@ -81,6 +81,11 @@ struct SettingsView: View {
                     Text("Alerts, confirmations and prompts that pages show. When off, pages carry on as if you'd tapped Cancel. You can also switch them off for one site from its site menu.")
                 }
                 Section {
+                    Toggle("Video controls on other sites", isOn: $settings.showsSiteVideoBar)
+                } footer: {
+                    Text("Shows play, skip, speed, picture in picture and fullscreen above the bottom bar once a video plays with sound or you tap it. X and Reddit also get a scrubber, sound and repeat. YouTube has its own switch below.")
+                }
+                Section {
                     YouTubeToggles(settings: settings)
                 } header: {
                     Text("YouTube")

@@ -1,21 +1,46 @@
 import SwiftUI
 
-/// The playback controls above the bottom bar, shown while the current tab is
-/// on a YouTube watch page or a page with a YouTube player in it. The page is made shorter to leave room for it.
+/// The playback controls above the bottom bar, shown while the current tab has
+/// a video to control. The page is made shorter to leave room for it.
 struct PlaybackBar: View {
-    static let height: CGFloat = 44
+    private static let buttonsHeight: CGFloat = 44
+
+    /// With the scrubber, where the video has one.
+    static func height(for state: PlaybackControl.State) -> CGFloat {
+        buttonsHeight + (state.canScrub ? PlaybackScrubber.height : 0)
+    }
+
     /// Bottom row first.
     private static let rates = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3, 4, 8, 16]
 
     let tab: Tab
     var body: some View {
         let state = tab.playback
+        VStack(spacing: 0) {
+            if state.canScrub { PlaybackScrubber(tab: tab) }
+            buttons(state)
+        }
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+    }
+
+    private func buttons(_ state: PlaybackControl.State) -> some View {
         HStack(spacing: 4) {
-            qualityButton(state)
-            symbol(state.captionsOn ? "captions.bubble.fill" : "captions.bubble", name: "Captions",
-                   isOn: state.captionsOn) {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                tab.send(.toggleCaptions)
+            if !state.isSite {
+                qualityButton(state)
+                symbol(state.captionsOn ? "captions.bubble.fill" : "captions.bubble", name: "Captions",
+                       isOn: state.captionsOn) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    tab.send(.toggleCaptions)
+                }
+            }
+            if let isLooping = state.isLooping {
+                symbol("repeat", name: "Repeat", isOn: isLooping) { tab.send(.setLooping(!isLooping)) }
+            }
+            if let isMuted = state.isMuted {
+                symbol(isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", name: isMuted ? "Turn sound on" : "Turn sound off") {
+                    tab.send(.setMuted(!isMuted))
+                }
             }
             speedButton(state)
             label("\u{2212}10", name: "Back 10 seconds") { tab.send(.seek(seconds: -10)) }
@@ -30,9 +55,7 @@ struct PlaybackBar: View {
             .accessibilityLabel("Fullscreen")
         }
         .padding(.horizontal, 6)
-        .frame(maxWidth: .infinity)
-        .frame(height: Self.height)
-        .background(.bar)
+        .frame(height: Self.buttonsHeight)
     }
 
     // MARK: - Speed and quality

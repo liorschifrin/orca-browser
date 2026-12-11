@@ -1,3 +1,5 @@
+import CoreGraphics
+import Foundation
 import Testing
 @testable import OrcaBrowser
 
@@ -27,6 +29,65 @@ struct PlaybackControlTests {
         #expect(PlaybackControl.Command.setQuality("hd720").script == "window.__orcaPlayback?.setQuality(\"hd720\")")
         #expect(PlaybackControl.qualityName("hd1080") == "1080p")
         #expect(PlaybackControl.Command.togglePlay.script == "window.__orcaPlayback?.togglePlay()")
+    }
+}
+
+@MainActor
+struct SiteVideoReportTests {
+    @Test func otherSitesGetOnlyTheirOwnButtons() {
+        let plain = PlaybackControl.State(siteMessage: ["available": true, "paused": false, "rate": 2.0, "qualities": ["hd720"], "videoId": "abc"])!
+        #expect(plain.isSite && plain.isAvailable && !plain.isPaused && plain.rate == 2)
+        #expect(!plain.canScrub && plain.isMuted == nil && plain.isLooping == nil)
+        // YouTube's fields aren't a site's to fill in.
+        #expect(plain.qualities.isEmpty && plain.videoID == nil)
+        let feed = PlaybackControl.State(siteMessage: ["available": true, "scrubs": true, "muted": true, "loops": false, "needsSound": true])!
+        #expect(feed.canScrub && feed.isMuted == true && feed.isLooping == false && feed.needsSound)
+        #expect(PlaybackBar.height(for: feed) > PlaybackBar.height(for: plain))
+    }
+
+    @Test func readsTheClock() {
+        #expect(PlaybackControl.clock(message: ["clock": 12.5, "duration": 60.0]) == .init(time: 12.5, duration: 60))
+        // A live stream, or nothing loaded.
+        #expect(PlaybackControl.clock(message: ["clock": 12.5, "duration": NSNull()]) == .init(time: 12.5, duration: nil))
+        #expect(PlaybackControl.clock(message: ["clock": Double.nan, "duration": 60.0]) == nil)
+        #expect(PlaybackControl.clock(message: ["available": true]) == nil)
+    }
+}
+
+@MainActor
+struct StoryboardTests {
+    /// From a 10:34 video, with the signature keys shortened.
+    private let spec = "https://i.ytimg.com/sb/aqz-KE-bpKQ/storyboard3_L$L/$N.jpg?sqp=abc"
+        + "|48#27#100#10#10#0#default#rs$K0|80#45#128#10#10#5000#M$M#rs$K1|320#180#128#3#3#5000#M$M#rs$K3"
+
+    @Test func readsYouTubesDescription() throws {
+        let board = try #require(Storyboard(spec: spec))
+        #expect(board.levels.map(\.width) == [48, 80, 320])
+        #expect(board.levels.map(\.sheetCount) == [1, 2, 15])
+        #expect(board.url(board.levels[0], sheet: 0)?.absoluteString
+                == "https://i.ytimg.com/sb/aqz-KE-bpKQ/storyboard3_L0/default.jpg?sqp=abc&sigh=rs$K0")
+        #expect(board.url(board.levels[2], sheet: 14)?.absoluteString
+                == "https://i.ytimg.com/sb/aqz-KE-bpKQ/storyboard3_L2/M14.jpg?sqp=abc&sigh=rs$K3")
+    }
+
+    @Test func findsThePictureNearestATime() throws {
+        let board = try #require(Storyboard(spec: spec))
+        let sharp = board.levels[2]
+        #expect(sharp.place(at: 0, duration: 634.6) == (0, CGRect(x: 0, y: 0, width: 320, height: 180)))
+        // 22 seconds is nearest picture 4 (20 s): second row, second column.
+        #expect(sharp.place(at: 22, duration: 634.6) == (0, CGRect(x: 320, y: 180, width: 320, height: 180)))
+        // 48 seconds is nearest picture 10 (50 s), on the next sheet.
+        #expect(sharp.place(at: 48, duration: 634.6) == (1, CGRect(x: 320, y: 0, width: 320, height: 180)))
+        #expect(sharp.place(at: 634.6, duration: 634.6).sheet == 14)
+        // The tiny ones are spread evenly: halfway is picture 50 of 100.
+        #expect(board.levels[0].place(at: 317.3, duration: 634.6) == (0, CGRect(x: 0, y: 135, width: 48, height: 27)))
+        #expect(board.levels[0].place(at: 634.6, duration: 634.6).rect == CGRect(x: 432, y: 243, width: 48, height: 27))
+    }
+
+    @Test(arguments: ["", "https://example.com/$L/$N.jpg|48#27#100#10#10#0#default#k", "https://i.ytimg.com/sb/x",
+                      "https://i.ytimg.com/sb/x|48#27#100#0#10#0#default#k", "https://i.ytimg.com/sb/x|48#27"])
+    func refusesAnythingElse(spec: String) {
+        #expect(Storyboard(spec: spec) == nil)
     }
 }
 

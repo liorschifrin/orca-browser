@@ -39,6 +39,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         ))
         configuration.userContentController.addUserScript(BackgroundPlayback.userScript)
         configuration.userContentController.addUserScript(PlaybackControl.userScript)
+        configuration.userContentController.addUserScript(SiteVideoControl.userScript)
         configuration.userContentController.addUserScript(VideoFullscreen.userScript)
         configuration.userContentController.addUserScript(YouTubeHeader.userScript(
             hidesOpenApp: AppSettings.shared.hidesOpenApp, showsTools: AppSettings.shared.showsHeaderTools
@@ -54,6 +55,12 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         for name in Self.messageNames {
             configuration.userContentController.add(
                 WeakMessageHandler(self), contentWorld: .page, name: name
+            )
+        }
+        // Other sites' videos are reported from a world of their own.
+        for name in Self.siteVideoMessageNames {
+            configuration.userContentController.add(
+                WeakMessageHandler(self), contentWorld: SiteVideoControl.world, name: name
             )
         }
         // Instagram's reel count is reported from its own script world.
@@ -93,6 +100,11 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
                 forName: name, contentWorld: .page
             )
         }
+        for name in Self.siteVideoMessageNames {
+            webView.configuration.userContentController.removeScriptMessageHandler(
+                forName: name, contentWorld: SiteVideoControl.world
+            )
+        }
         webView.configuration.userContentController.removeScriptMessageHandler(
             forName: InstagramLimits.messageName, contentWorld: InstagramLimits.world
         )
@@ -111,20 +123,36 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         VideoFullscreen.messageName,
     ]
 
+    private static let siteVideoMessageNames = [
+        BackgroundPlayback.pictureInPictureMessageName,
+        PlaybackControl.messageName,
+    ]
+
+    private func playbackMessage(_ message: WKScriptMessage) {
+        let embed = PlaybackControl.Embed(message: message.body)
+        let isSite = message.world == SiteVideoControl.world
+        // Only YouTube's own pages and players may report from the page's
+        // world; any other site could post here.
+        guard isSite ? embed != nil : PlaybackControl.isYouTube(host: message.frameInfo.securityOrigin.host),
+              embed != nil || message.frameInfo.isMainFrame else { return }
+        if let reading = PlaybackControl.clock(message: message.body) {
+            tab?.clockReported(reading, from: embed?.id)
+        } else if let embed {
+            guard let state = isSite ? PlaybackControl.State(siteMessage: message.body)
+                : PlaybackControl.State(message: message.body) else { return }
+            tab?.embedReported(state, from: embed, frame: PlayerFrame(info: message.frameInfo, world: message.world))
+        } else if let state = PlaybackControl.State(message: message.body) {
+            tab?.playbackReported(state)
+        }
+    }
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         switch message.name {
         case BackgroundPlayback.pictureInPictureMessageName:
             guard let body = message.body as? [String: Any], let active = body["active"] as? Bool else { return }
             tab?.pictureInPictureChanged(active: active)
         case PlaybackControl.messageName:
-            // Only YouTube's own pages and players; any other site could post here.
-            guard PlaybackControl.isYouTube(host: message.frameInfo.securityOrigin.host),
-                  let state = PlaybackControl.State(message: message.body) else { return }
-            if let embed = PlaybackControl.Embed(message: message.body) {
-                tab?.embedReported(state, from: embed, frame: message.frameInfo)
-            } else if message.frameInfo.isMainFrame {
-                tab?.playbackReported(state)
-            }
+            playbackMessage(message)
         case YouTubeHeader.chaptersMessageName:
             tab?.isShowingChapters = true
         case InstagramLimits.messageName:
@@ -351,4 +379,11 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         }
         return nil
     }
+}
+
+/// Where a player in the page runs, to send it commands.
+struct PlayerFrame {
+    /// Nil for the page itself.
+    let info: WKFrameInfo?
+    let world: WKContentWorld
 }

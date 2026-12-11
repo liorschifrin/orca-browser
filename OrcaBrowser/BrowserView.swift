@@ -453,9 +453,10 @@ struct BrowserView: View {
     }
 
     /// Room the playback bar takes above the bottom bar: none unless the
-    /// current tab has a YouTube video to control.
+    /// current tab has a video to control.
     private var playbackBarHeight: CGFloat {
-        settings.showsPlaybackBar && store.selectedTab?.playback.isAvailable == true ? PlaybackBar.height : 0
+        guard let state = store.selectedTab?.playback, settings.showsBar(for: state) else { return 0 }
+        return PlaybackBar.height(for: state)
     }
 
     /// Seconds the skip button would jump past the sponsored segment
@@ -530,7 +531,7 @@ struct BrowserView: View {
             .padding(.bottom, barHeight + playbackBarHeight)
             .animation(.easeOut(duration: 0.25), value: sponsorSecondsLeft != nil)
 
-            if let tab = store.selectedTab, tab.playback.isAvailable, settings.showsPlaybackBar {
+            if let tab = store.selectedTab, settings.showsBar(for: tab.playback) {
                 PlaybackBar(tab: tab)
                     .padding(.bottom, barHeight)
             }
@@ -578,7 +579,7 @@ struct BrowserView: View {
                     .accessibilityLabel("Translate in Chrome")
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     .padding(.leading, 12)
-                    .padding(.bottom, barHeight + 12)
+                    .padding(.bottom, barHeight + playbackBarHeight + 12)
                 }
 
                 if settings.showsArchiveButton, tab.isArticle, !isSwitching, let url = tab.url,
@@ -594,7 +595,7 @@ struct BrowserView: View {
                     .accessibilityLabel("Open in archive.ph")
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     .padding(.trailing, 12)
-                    .padding(.bottom, barHeight + 12)
+                    .padding(.bottom, barHeight + playbackBarHeight + 12)
                 }
             }
         }

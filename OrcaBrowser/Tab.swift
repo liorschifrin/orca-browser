@@ -684,12 +684,13 @@ final class Tab: Identifiable {
         }
     }
 
-    /// Whether a video is playing in the page, or in a YouTube player in it.
+    /// Whether a video is playing in the page, or in a player in it.
     private func isPlayingVideo() async -> Bool {
+        if !playback.isPaused { return true }
         for frame in playerFrames {
             let playing = try? await webView?.callAsyncJavaScript(
                 "return [...document.querySelectorAll('video')].some(v => !v.paused)",
-                arguments: [:], in: frame, contentWorld: .page
+                arguments: [:], in: frame.info, contentWorld: frame.world
             ) as? Bool
             if playing == true { return true }
         }
@@ -701,29 +702,55 @@ final class Tab: Identifiable {
     private(set) var playback = PlaybackControl.State()
     /// The same for just the page's own video, on a YouTube watch page.
     @ObservationIgnored private var pagePlayback = PlaybackControl.State()
-    /// YouTube players inside the page.
-    @ObservationIgnored private var embeds = EmbeddedPlayers<WKFrameInfo>()
+    /// Players inside the page: YouTube's, and other sites' videos.
+    @ObservationIgnored private var embeds = EmbeddedPlayers<PlayerFrame>()
+
+    /// Where the video the playback bar controls is.
+    let clock = PlaybackClock()
+    /// The last reading from each player, by its ID ("" for the page's own video).
+    @ObservationIgnored private var clocks: [String: PlaybackClock.Reading] = [:]
+
+    private var currentEmbed: EmbeddedPlayers<PlayerFrame>.Player? {
+        pagePlayback.isAvailable ? nil : embeds.current
+    }
 
     /// The page's own video comes first, then the players inside it.
     private func updatePlayback() {
-        let state = pagePlayback.isAvailable ? pagePlayback : embeds.current?.state ?? PlaybackControl.State()
+        let embed = currentEmbed
+        let state = pagePlayback.isAvailable ? pagePlayback : embed?.state ?? PlaybackControl.State()
         if state != playback { playback = state }
+        let reading = clocks[embed?.id ?? ""] ?? PlaybackClock.Reading()
+        if reading != clock.reading { clock.reading = reading }
     }
 
-    /// Everywhere a video can be: the page itself (nil) and the YouTube
-    /// players inside it.
-    private var playerFrames: [WKFrameInfo?] { [nil] + embeds.players.map(\.frame) }
+    /// Everywhere a video can be: the page itself and the players inside it.
+    private var playerFrames: [PlayerFrame] {
+        [PlayerFrame(info: nil, world: .page)] + embeds.players.map(\.frame)
+    }
 
     private func runInPlayers(_ script: String) {
         for frame in playerFrames {
-            webView?.callAsyncJavaScript(script, arguments: [:], in: frame, in: .page) { _ in }
+            webView?.callAsyncJavaScript(script, arguments: [:], in: frame.info, in: frame.world) { _ in }
         }
     }
 
-    /// A YouTube player inside the page reported its video.
-    func embedReported(_ state: PlaybackControl.State, from embed: PlaybackControl.Embed, frame: WKFrameInfo) {
+    /// A player inside the page reported its video.
+    func embedReported(_ state: PlaybackControl.State, from embed: PlaybackControl.Embed, frame: PlayerFrame) {
         embeds.report(state, from: embed, frame: frame)
+        if !state.isAvailable { clocks[embed.id] = nil }
         updatePlayback()
+        if state.needsSound, isOnScreen {
+            webView?.callAsyncJavaScript(
+                PlaybackControl.Command.setMuted(false).script, arguments: [:], in: frame.info, in: frame.world
+            ) { _ in }
+        }
+    }
+
+    /// A player (nil for the page's own video) reported where it is.
+    func clockReported(_ reading: PlaybackClock.Reading, from embedID: String?) {
+        clocks[embedID ?? ""] = reading
+        guard (currentEmbed?.id ?? "") == (embedID ?? ""), reading != clock.reading else { return }
+        clock.reading = reading
     }
 
     /// The chapters list is open (the top bar's chapters button was tapped).
@@ -782,9 +809,9 @@ final class Tab: Identifiable {
     }
 
     func send(_ command: PlaybackControl.Command) {
-        let embed = pagePlayback.isAvailable ? nil : embeds.current
+        let embed = currentEmbed
         webView?.callAsyncJavaScript(
-            "return " + command.script, arguments: [:], in: embed?.frame, in: .page
+            "return " + command.script, arguments: [:], in: embed?.frame.info, in: embed?.frame.world ?? .page
         ) { [weak self] result in
             // The page took the player away without it saying so.
             guard let embed, case .failure(let error) = result,
@@ -847,6 +874,7 @@ final class Tab: Identifiable {
         hasCommittedPage = true
         pagePlayback = PlaybackControl.State()
         embeds = EmbeddedPlayers()
+        clocks = [:]
         updatePlayback()
         sponsorTask?.cancel()
         sponsorTaskVideoID = nil

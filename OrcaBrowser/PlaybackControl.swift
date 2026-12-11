@@ -16,6 +16,8 @@ import WebKit
 /// script runs in that frame, and commands are sent to it there. A page can
 /// hold several: `EmbeddedPlayers` picks the one the bar controls.
 ///
+/// Videos on other sites are `SiteVideoControl`'s, which reports the same way.
+///
 /// Shorts don't get a bar. YouTube changes its markup often, so the video
 /// lookup may need updating.
 enum PlaybackControl {
@@ -71,6 +73,19 @@ enum PlaybackControl {
         /// A sponsored segment is playing, and skipping it jumps this many
         /// seconds ahead.
         var sponsorSecondsLeft: Int?
+        /// Describes YouTube's preview pictures for the video (`Storyboard`).
+        var storyboard: String?
+
+        /// The video is on a site other than YouTube (`SiteVideoControl`).
+        var isSite = false
+        /// The site's videos get a scrubber too.
+        var canScrub = true
+        /// Nil where there's no button for them.
+        var isMuted: Bool?
+        var isLooping: Bool?
+        /// The next video started muted after you turned sound on. The page
+        /// can't turn it on by itself: that takes a call from the app.
+        var needsSound = false
 
         init() {}
 
@@ -93,6 +108,20 @@ enum PlaybackControl {
             // A day at most: anything else is a bad report, not a countdown.
             sponsorSecondsLeft = (body["sponsorSecondsLeft"] as? Double)
                 .flatMap { $0.isFinite && $0 >= 1 && $0 <= 86_400 ? Int($0) : nil }
+            storyboard = body["storyboard"] as? String
+        }
+
+        /// A report from `SiteVideoControl`.
+        init?(siteMessage body: Any) {
+            guard let body = body as? [String: Any], let available = body["available"] as? Bool else { return nil }
+            isSite = true
+            isAvailable = available
+            isPaused = body["paused"] as? Bool ?? true
+            rate = body["rate"] as? Double ?? 1
+            canScrub = body["scrubs"] as? Bool ?? false
+            isMuted = body["muted"] as? Bool
+            isLooping = body["loops"] as? Bool
+            needsSound = body["needsSound"] as? Bool ?? false
         }
     }
 
@@ -101,6 +130,8 @@ enum PlaybackControl {
         case seekTo(Double)
         case togglePlay
         case setRate(Double)
+        case setMuted(Bool)
+        case setLooping(Bool)
         case toggleCaptions
         case setQuality(String)
         case pictureInPicture
@@ -113,6 +144,8 @@ enum PlaybackControl {
             case .seekTo(let seconds): "window.__orcaPlayback?.seekTo(\(seconds))"
             case .togglePlay: "window.__orcaPlayback?.togglePlay()"
             case .setRate(let rate): "window.__orcaPlayback?.setRate(\(rate))"
+            case .setMuted(let muted): "window.__orcaPlayback?.setMuted(\(muted))"
+            case .setLooping(let looping): "window.__orcaPlayback?.setLooping(\(looping))"
             case .toggleCaptions: "window.__orcaPlayback?.toggleCaptions()"
             case .setQuality(let quality): "window.__orcaPlayback?.setQuality(\"\(quality)\")"
             case .pictureInPicture: "window.__orcaPlayback?.pictureInPicture()"
@@ -122,7 +155,14 @@ enum PlaybackControl {
         }
     }
 
-    /// Which embedded player a report is from; nil for a watch page's.
+    /// The page's report of where the video is, sent apart from its state.
+    static func clock(message body: Any) -> PlaybackClock.Reading? {
+        guard let body = body as? [String: Any], let time = body["clock"] as? Double, time.isFinite, time >= 0 else { return nil }
+        let duration = (body["duration"] as? Double).flatMap { $0.isFinite && $0 > 0 && $0 < 1_000_000 ? $0 : nil }
+        return PlaybackClock.Reading(time: min(time, 1_000_000), duration: duration)
+    }
+
+    /// Which player in the page a report is from; nil for a watch page's.
     struct Embed {
         let id: String
         /// At least half of it is in view.
@@ -308,6 +348,39 @@ enum PlaybackControl {
         return sponsors.segments.find(([start, end]) => start <= time && time < end - 0.5) || null;
       };
 
+      // What describes the video's preview pictures. Not while the video is
+      // covered ("Slow down YouTube"), since they would give it away.
+      let storyboard = { id: null, spec: null };
+      const storyboardSpec = () => {
+        if (document.getElementById('orca-bump-player')) return null;
+        const id = loadedVideoId();
+        if (!id) return null;
+        if (storyboard.id !== id || !storyboard.spec) {
+          try {
+            const response = ytPlayer()?.getPlayerResponse?.();
+            storyboard = { id, spec: response?.videoDetails?.videoId === id
+              ? response.storyboards?.playerStoryboardSpecRenderer?.spec || null : null };
+          } catch (e) { return null; }
+        }
+        return storyboard.spec;
+      };
+
+      // The clock goes on its own, several times a second. With no length
+      // there's nothing to drag along: a live stream, an ad, or an embedded
+      // player that hasn't played.
+      let lastClock = '';
+      const reportClock = video => {
+        let isLive = false;
+        try { isLive = !!ytPlayer()?.getVideoData?.()?.isLive; } catch (e) {}
+        const hasLength = isFinite(video.duration) && video.duration > 0 && !isLive && !isShowingAd();
+        const clock = { clock: video.currentTime, duration: hasLength ? video.duration : null };
+        if (isEmbed) clock.embedId = embedId;
+        const text = JSON.stringify(clock);
+        if (text === lastClock) return;
+        lastClock = text;
+        window.webkit?.messageHandlers?.\(messageName)?.postMessage(clock);
+      };
+
       const report = () => {
         const video = currentVideo();
         if (video && !watched.has(video)) {
@@ -319,19 +392,24 @@ enum PlaybackControl {
           video.addEventListener('loadstart', reapply);
           video.addEventListener('loadedmetadata', reapply);
           for (const type of ['play', 'pause', 'ratechange']) video.addEventListener(type, report);
-          // Only needed for the skip button's countdown.
-          video.addEventListener('timeupdate', () => { if (sponsors.segments.length) report(); });
+          // The whole report is only needed for the skip button's countdown.
+          video.addEventListener('timeupdate', () => {
+            if (video !== currentVideo()) return;
+            if (sponsors.segments.length) report(); else reportClock(video);
+          });
           try { ytPlayer()?.loadModule?.('captions'); } catch (e) {}
         }
         const sponsor = activeSponsor(video);
         const state = video
           ? { available: true, paused: video.paused, rate: video.playbackRate, ...captionState(), ...qualityState(),
               chapters: isEmbed ? [] : chapters(), videoId: isEmbed ? null : currentVideoId(), sponsorsFor: sponsors.id,
-              sponsorSecondsLeft: sponsor ? Math.ceil(sponsor[1] - video.currentTime) : null }
+              sponsorSecondsLeft: sponsor ? Math.ceil(sponsor[1] - video.currentTime) : null,
+              storyboard: storyboardSpec() }
           : { available: false, paused: true, rate: 1, hasCaptions: false, captionsOn: false,
               qualities: [], quality: 'auto', playingQuality: null, chapters: [],
-              videoId: null, sponsorsFor: null, sponsorSecondsLeft: null };
+              videoId: null, sponsorsFor: null, sponsorSecondsLeft: null, storyboard: null };
         if (isEmbed) Object.assign(state, { embedId, onScreen: isOnScreen });
+        if (video) reportClock(video);
         const text = JSON.stringify(state);
         if (text === lastReport) return;
         lastReport = text;
@@ -427,7 +505,7 @@ enum PlaybackControl {
         });
         // Back to a page kept in memory: the app has forgotten the player.
         window.addEventListener('pageshow', event => {
-          if (event.persisted) setTimeout(() => { lastReport = ''; report(); }, 500);
+          if (event.persisted) setTimeout(() => { lastReport = lastClock = ''; report(); }, 500);
         });
       }
 
@@ -437,8 +515,8 @@ enum PlaybackControl {
     """
 }
 
-/// The YouTube players embedded in a page, and which one the playback bar
-/// controls. `Frame` is how to reach one (WebKit's `WKFrameInfo`).
+/// The players inside a page (embedded YouTube ones, and other sites' videos),
+/// and which one the playback bar controls. `Frame` is how to reach one.
 struct EmbeddedPlayers<Frame> {
     struct Player {
         let id: String
