@@ -851,6 +851,11 @@ final class Tab: Identifiable {
         webView?.evaluateJavaScript(RedditPrompt.setScript(enabled: enabled))
     }
 
+    /// Applies the Keep X in Orca setting to a page that is already open.
+    func setKeepsXInBrowser(_ enabled: Bool) {
+        webView?.evaluateJavaScript(XAppPrompt.setScript(enabled: enabled))
+    }
+
     /// Applies the Shorts hiding setting to a page that is already open.
     func setHidesShorts(_ enabled: Bool) {
         webView?.evaluateJavaScript(ShortsFilter.setScript(enabled: enabled))

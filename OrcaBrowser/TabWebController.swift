@@ -50,7 +50,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         configuration.userContentController.addUserScript(
             RedditPrompt.userScript(enabled: AppSettings.shared.blockRedditPrompt)
         )
-        configuration.userContentController.addUserScript(XAppPrompt.userScript(enabled: AppSettings.shared.keepsXInBrowser))
+        configuration.userContentController.addUserScript(XAppPrompt.userScript)
 
         webView = PageWebView(frame: .zero, configuration: configuration)
         super.init()
@@ -248,7 +248,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     /// WebKit can reject a server's custom-scheme redirect before asking the
     /// navigation policy delegate. Recover there too, once per destination.
     private func recoverXNavigation(to url: URL) {
-        guard recoveredXURL != url else {
+        // By path: X adds tracking parameters, so the same page can come back
+        // with a different address.
+        guard recoveredXURL?.path() != url.path() else {
             tab?.pageDidFail(NSError(domain: NSURLErrorDomain, code: NSURLErrorUnsupportedURL,
                 userInfo: [NSURLErrorFailingURLErrorKey: url]), beforeCommit: true)
             return
@@ -281,7 +283,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     /// Called once the first bytes of a new page arrive, i.e. the old page is
     /// about to be replaced.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        recoveredXURL = nil
+        // A page that hands off to Safari again after it arrived only gets
+        // reloaded once; another page arriving allows a new attempt.
+        if webView.url?.path() != recoveredXURL?.path() { recoveredXURL = nil }
         tab?.pageDidCommit()
         // The tap led here; what this page does next is up to the page.
         lastLinkTap = nil
@@ -296,7 +300,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             ),
             in: nil, in: InstagramLimits.world
         )
-        // The X setting may also have changed since this web view was made.
+        // The X pop-up script only acts once it's told the setting is on.
         webView.evaluateJavaScript(XAppPrompt.setScript(enabled: AppSettings.shared.keepsXInBrowser))
         // Hidden banners often leave the page unable to scroll.
         if ContentBlocker.shared.hidesBanners(on: webView.url, privateRules: tab?.privateRules) {
@@ -306,8 +310,13 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
 
     /// Failure before anything arrived (offline, bad host, ...).
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if AppSettings.shared.keepsXInBrowser,
-           let failed = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+        let nsError = error as NSError
+        // A cancelled or interrupted load was replaced by a newer one, which
+        // a recovery here would undo.
+        let wasReplaced = (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled)
+            || (nsError.domain == "WebKitErrorDomain" && nsError.code == 102)
+        if AppSettings.shared.keepsXInBrowser, !wasReplaced,
+           let failed = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
            let url = XNavigation.webURL(forSafariURL: failed) {
             recoverXNavigation(to: url)
             return

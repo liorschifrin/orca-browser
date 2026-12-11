@@ -8,7 +8,7 @@ enum XAppPrompt {
     (() => {
       if (!["x.com", "www.x.com", "twitter.com", "www.twitter.com"].includes(location.hostname)) return;
       const dismiss = () => {
-        if (window.__keepXInBrowser === false) return;
+        if (window.__keepXInBrowser !== true) return;
         for (const dialog of document.querySelectorAll('[role="dialog"]:not([data-state="closed"])')) {
           if (!dialog.querySelector('a[href*="launch_app_store"]')) continue;
           if (dialog.querySelector('article, [role="article"]')) continue;
@@ -29,17 +29,19 @@ enum XAppPrompt {
         requestAnimationFrame(() => { pending = false; dismiss(); });
       }).observe(document.documentElement, { childList: true, subtree: true,
         attributes: true, attributeFilter: ["data-state"] });
+      window.__dismissXAppPrompt = dismiss;
       dismiss();
     })();
     """
 
-    /// The user script for a new web view. It starts with the current setting,
-    /// which `setScript` updates in a page that's already open.
-    static func userScript(enabled: Bool) -> WKUserScript {
-        WKUserScript(source: setScript(enabled: enabled) + source, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+    /// Does nothing until `setScript` says the setting is on: the app sends
+    /// it when each page arrives and when the setting changes, so a value
+    /// baked in when the web view was made can't win over a newer one.
+    static var userScript: WKUserScript {
+        WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
     }
 
     static func setScript(enabled: Bool) -> String {
-        "window.__keepXInBrowser = \(enabled);"
+        "window.__keepXInBrowser = \(enabled); window.__dismissXAppPrompt && window.__dismissXAppPrompt();"
     }
 }
