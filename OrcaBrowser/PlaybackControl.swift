@@ -221,11 +221,18 @@ enum PlaybackControl {
       const ytPlayer = () =>
         document.getElementById('movie_player') || document.querySelector('.html5-video-player');
       // Chapters. YouTube sends them with the page and again, as JSON, each
-      // time you move to another video without a reload. Both are kept by
-      // video, and the description's timestamps are the fallback.
+      // time you move to another video without a reload. An embedded player
+      // fetches them the same way once it starts. All are kept by video, and
+      // the description's timestamps are the fallback.
       const chaptersByVideo = {};
       let readInitialData = false;
       const currentVideoId = () => new URLSearchParams(location.search).get('v');
+      // An embed has its video in the path, and a playlist embed moves on to
+      // others, so ask its player.
+      const playingVideoId = () => {
+        if (!isEmbed) return currentVideoId();
+        try { return ytPlayer()?.getVideoData?.()?.video_id || null; } catch (e) { return null; }
+      };
       const chaptersFrom = data => {
         try {
           const map = data?.playerOverlays?.playerOverlayRenderer?.decoratedPlayerBarRenderer
@@ -247,7 +254,7 @@ enum PlaybackControl {
       };
       const rememberChapters = data => {
         const list = chaptersFrom(data);
-        const id = data?.currentVideoEndpoint?.watchEndpoint?.videoId || currentVideoId();
+        const id = data?.currentVideoEndpoint?.watchEndpoint?.videoId || playingVideoId();
         if (list && id) chaptersByVideo[id] = list;
       };
       const parseTime = text => text.split(':').reduce((total, part) => total * 60 + Number(part), 0);
@@ -271,12 +278,12 @@ enum PlaybackControl {
           readInitialData = true;
           rememberChapters(window.ytInitialData);
         }
-        return chaptersByVideo[currentVideoId()] || chaptersFromDescription() || [];
+        return chaptersByVideo[playingVideoId()] || chaptersFromDescription() || [];
       };
       window.__orcaChapters = chapters;
 
       const originalFetch = window.fetch;
-      if (originalFetch && !isEmbed) {
+      if (originalFetch) {
         window.fetch = function (...args) {
           const result = originalFetch.apply(this, args);
           try {
@@ -405,7 +412,7 @@ enum PlaybackControl {
         const sponsor = activeSponsor(video);
         const state = video
           ? { available: true, paused: video.paused, rate: video.playbackRate, ...captionState(), ...qualityState(),
-              chapters: isEmbed ? [] : chapters(), videoId: isEmbed ? null : currentVideoId(), sponsorsFor: sponsors.id,
+              chapters: chapters(), videoId: isEmbed ? null : currentVideoId(), sponsorsFor: sponsors.id,
               sponsorSecondsLeft: sponsor ? Math.ceil(sponsor[1] - video.currentTime) : null,
               storyboard: storyboardSpec() }
           : { available: false, paused: true, rate: 1, hasCaptions: false, captionsOn: false,
