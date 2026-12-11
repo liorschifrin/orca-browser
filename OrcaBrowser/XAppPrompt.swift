@@ -8,9 +8,11 @@ enum XAppPrompt {
     (() => {
       if (!["x.com", "www.x.com", "twitter.com", "www.twitter.com"].includes(location.hostname)) return;
       const dismiss = () => {
-        document.querySelector(
-          '[role="dialog"][data-interaction="app-store-obstruction"] button[aria-label="Dismiss"]'
-        )?.click();
+        for (const dialog of document.querySelectorAll('[role="dialog"]:not([data-state="closed"])')) {
+          if (!dialog.querySelector('a[href*="launch_app_store"]')) continue;
+          if (dialog.querySelector('article, [role="article"]')) continue;
+          dialog.querySelector('button[aria-label="Dismiss"]')?.click();
+        }
         for (const panel of document.querySelectorAll('aside, [role="complementary"]')) {
           const heading = panel.querySelector('h1, h2, h3, [role="heading"]');
           if (heading?.textContent.trim() !== "See all the replies") continue;

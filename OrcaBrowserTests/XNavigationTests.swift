@@ -52,6 +52,27 @@ struct XNavigationTests {
         #expect(!XNavigation.isWebURL(URL(string: address)!))
     }
 
+    @Test(arguments: [
+        "twitter://status?id=123",
+        "twitter://",
+        "x-safari-https://example.com/",
+        "itms-appss://apps.apple.com/us/app/x/id333903271",
+        "itms-apps://itunes.apple.com/app/id333903271?mt=8",
+    ])
+    func xCannotOpenItsApp(address: String) {
+        let url = URL(string: address)!
+        #expect(XNavigation.blocksAppLink(url, onPage: URL(string: "https://x.com/home")!))
+        #expect(!XNavigation.blocksAppLink(url, onPage: URL(string: "https://example.com/")!))
+        #expect(!XNavigation.blocksAppLink(url, onPage: nil))
+    }
+
+    @Test(arguments: [
+        "mailto:hi@example.com", "tel:+15551234567", "itms-appss://apps.apple.com/us/app/other/id123456789",
+    ])
+    func linksPostedOnXStillOpen(address: String) {
+        #expect(!XNavigation.blocksAppLink(URL(string: address)!, onPage: URL(string: "https://x.com/home")!))
+    }
+
     @Test func compatibilityKeepsWebKitDeviceAndEngineDetails() {
         let original = "Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
         let safari = XNavigation.safariUserAgent(from: original)

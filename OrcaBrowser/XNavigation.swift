@@ -48,6 +48,19 @@ enum XNavigation {
         return web
     }
 
+    /// Whether an app link X asked for should go nowhere. X pushes its own app
+    /// in many ways (twitter:, Safari handoffs, its App Store page), so on X
+    /// only links someone else could have posted leave the browser: another
+    /// app's App Store page, an email address or a phone number.
+    static func blocksAppLink(_ url: URL, onPage page: URL?) -> Bool {
+        guard let page, isWebURL(page) else { return false }
+        switch url.scheme?.lowercased() ?? "" {
+        case "mailto", "tel", "sms": return false
+        case "itms-appss", "itms-apps": return url.pathComponents.contains("id333903271")
+        default: return true
+        }
+    }
+
     static func safariUserAgent(from webKitAgent: String) -> String {
         if webKitAgent.contains(" Safari/") { return webKitAgent }
         let version = ProcessInfo.processInfo.operatingSystemVersion

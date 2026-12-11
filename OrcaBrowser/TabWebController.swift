@@ -257,6 +257,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             if ready { self?.tab?.load(url) }
         }
     }
+
     /// `.allow` lets WebKit hand addresses that an installed app claims
     /// (universal links like apps.apple.com) to that app, even when a page
     /// reloads or redirects there on its own. This value, which WebKit leaves
@@ -345,6 +346,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         // A tab that's off screen, or the app in the background, can't be
         // what the user just tapped, so it can't leave nor ask.
         guard let tab, !webView.isHidden, webView.window != nil, InteractionBudget.shared.isForeground else { return }
+        // `webView.url` is already the new address while X is still loading.
+        if XNavigation.blocksAppLink(url, onPage: webView.backForwardList.currentItem?.url)
+            || XNavigation.blocksAppLink(url, onPage: webView.url) { return }
         if isFromPage, let lastLinkTap, Date.now.timeIntervalSince(lastLinkTap) < Self.tapLifetime {
             self.lastLinkTap = nil
             UIApplication.shared.open(url)
@@ -402,9 +406,15 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             let isFromPage = (action.sourceFrame as WKFrameInfo?)?.isMainFrame ?? true
             lastLinkTap = isFromPage ? .now : nil
             // Loading the request here would lose which frame asked.
-            if let url = action.request.url, let appURL = AppLink.appURL(for: url) {
-                openInApp(appURL, isFromPage: isFromPage)
-                return nil
+            if let url = action.request.url {
+                if let webURL = XNavigation.webURL(forSafariURL: url) {
+                    recoverXNavigation(to: webURL)
+                    return nil
+                }
+                if let appURL = AppLink.appURL(for: url) {
+                    openInApp(appURL, isFromPage: isFromPage)
+                    return nil
+                }
             }
             webView.load(action.request)
         }
