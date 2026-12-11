@@ -56,6 +56,14 @@ final class HoldMenu {
         withAnimation(.easeOut(duration: 0.12)) { isOpen = false }
     }
 
+    /// The app is leaving the screen. At once, so the list, which may name a
+    /// private site, isn't in the picture iOS takes or there on coming back.
+    func dismiss() {
+        highlighted = nil
+        isOpen = false
+        items = []
+    }
+
     /// The finger is here, in screen coordinates.
     func moved(to point: CGPoint) {
         guard isOpen else { return }

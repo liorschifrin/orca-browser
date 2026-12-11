@@ -28,12 +28,9 @@ struct TabCard: View, Equatable {
     let split: CardSplit?
     /// The tab could share the screen with the current one.
     let canSplit: Bool
-    /// The tab could float over the current one.
-    let canFloat: Bool
     let onSelect: () -> Void
     let onClose: () -> Void
     let onSplit: () -> Void
-    let onFloat: () -> Void
     let onEndSplit: () -> Void
 
     /// The two pages of a split, as a card shows them.
@@ -72,7 +69,7 @@ struct TabCard: View, Equatable {
             && a.screenSize == b.screenSize && a.safeBottomInset == b.safeBottomInset
             && a.faviconInset == b.faviconInset && a.contentTop == b.contentTop
             && a.focus == b.focus && a.showsLivePage == b.showsLivePage
-            && a.split == b.split && a.canSplit == b.canSplit && a.canFloat == b.canFloat
+            && a.split == b.split && a.canSplit == b.canSplit
     }
 
     var body: some View {
@@ -103,9 +100,8 @@ struct TabCard: View, Equatable {
         var items: [HoldMenuItem] = []
         if split != nil {
             items.append(HoldMenuItem(title: "End Split", icon: "rectangle", action: onEndSplit))
-        } else {
-            if canSplit { items.append(HoldMenuItem(title: "Open in Split", icon: "rectangle.split.1x2", action: onSplit)) }
-            if canFloat { items.append(HoldMenuItem(title: "Open Floating", icon: "pip", action: onFloat)) }
+        } else if canSplit {
+            items.append(HoldMenuItem(title: "Open in Split", icon: "rectangle.split.1x2", action: onSplit))
         }
         items.append(HoldMenuItem(title: split == nil ? "Close Tab" : "Close Both Tabs", icon: "xmark", isDestructive: true, action: onClose))
         return items

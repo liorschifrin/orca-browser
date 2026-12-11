@@ -6,7 +6,6 @@ A fast, gesture-driven web browser for iPhone, built with SwiftUI and WebKit. In
 
 - **Arc Search style tab switcher** – tabs laid out as a swipeable deck with live thumbnails, ordered by recency.
 - **Split screen** – two tabs at once, one above the other. Hold a link, a tab card or the tabs button to split; drag the divider to resize, or to an edge to end it. The pair keeps its place in the tab switcher.
-- **Floating tab** – keeps a page in sight, and running, in a small window over the others. Open one from a held link, tab card or the tabs button; drag it to a corner or tuck it into the side, and tap it to swap it with the page behind.
 - **Voice search** – swipe up from **+** and hold to dictate, then slide to a destination (Google, YouTube, ChatGPT, Maps, Reddit, Wikipedia and more) and release to search. Fully customizable.
 - **Page-history back button** – tap to go back, hold or drag up to jump backward or forward in the tab's history.
 - **Archive.ph** – on news and blog articles, a button opens the page in archive.ph, which often has a copy without the paywall. Any page can be opened there from the site menu.

@@ -24,7 +24,6 @@ nonisolated private struct SavedSession: Codable, Sendable {
     var selectedID: UUID?
     /// Missing in sessions saved before tabs could share the screen.
     var splits: [TabSplit]?
-    var float: TabFloat?
 }
 
 /// Saves open tabs to disk and brings them back at launch.
@@ -50,7 +49,6 @@ enum TabPersistence {
         var tabs: [SavedTab] = []
         var selectedID: UUID?
         var splits: [TabSplit] = []
-        var float: TabFloat?
         var files: Set<String> = []
         var archived: [ArchivedTab] = []
     }
@@ -64,7 +62,6 @@ enum TabPersistence {
                     result.tabs = session.tabs
                     result.selectedID = session.selectedID
                     result.splits = session.splits ?? []
-                    result.float = session.float
                 }
                 result.files = Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? [])
                 result.archived = migrateClosedTabs(into: TabArchive.shared.loadSettingAsideUnreadable())
@@ -183,15 +180,14 @@ enum TabPersistence {
         return data
     }
 
-    static func save(tabs: [Tab], selectedID: Tab.ID, splits: [TabSplit] = [], float: TabFloat? = nil) {
+    static func save(tabs: [Tab], selectedID: Tab.ID, splits: [TabSplit] = []) {
         let saved = tabs.filter { !$0.isBlank && !$0.isIncognito }
         var writes: [Write] = []
 
         // The selected tab may be a private one, which is never saved.
         let session = SavedSession(tabs: saved.map(savedTab), selectedID: saved.first(where: { $0.id == selectedID })?.id
             ?? saved.max(by: { $0.recency < $1.recency })?.id,
-            splits: splits.filter { split in saved.filter { split.contains($0.id) }.count == 2 },
-            float: saved.contains { $0.id == float?.id } ? float : nil)
+            splits: splits.filter { split in saved.filter { split.contains($0.id) }.count == 2 })
         writes.append(.session(session, directory.appending(path: "session.json")))
 
         for tab in saved {
@@ -338,13 +334,12 @@ enum TabPersistence {
     /// only after the writes `save` just queued, so the copies are current.
     /// Throws, with nothing archived, if the list can't be written.
     static func archive(
-        _ archiving: [Tab], among tabs: [Tab], selectedID: Tab.ID, splits: [TabSplit], float: TabFloat?,
-        list: [ArchivedTab]
+        _ archiving: [Tab], among tabs: [Tab], selectedID: Tab.ID, splits: [TabSplit], list: [ArchivedTab]
     ) throws {
         let ids = Set(archiving.map(\.id))
         let (source, destination) = (directory, TabArchive.shared.directory)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-        save(tabs: tabs, selectedID: selectedID, splits: splits, float: float)
+        save(tabs: tabs, selectedID: selectedID, splits: splits)
         try queue.sync { try copyFiles(of: ids, from: source, to: destination) }
         try TabArchive.shared.save(list)
     }
@@ -355,14 +350,14 @@ enum TabPersistence {
     /// If the archive can't be written, the tabs' files are kept and
     /// `failed` runs, so the tabs can be put back.
     static func archiveInBackground(
-        _ archiving: [Tab], among tabs: [Tab], selectedID: Tab.ID, splits: [TabSplit], float: TabFloat?,
-        list: [ArchivedTab], failed: @escaping @MainActor () -> Void
+        _ archiving: [Tab], among tabs: [Tab], selectedID: Tab.ID, splits: [TabSplit], list: [ArchivedTab],
+        failed: @escaping @MainActor () -> Void
     ) {
         let ids = Set(archiving.map(\.id))
         let (source, destination) = (directory, TabArchive.shared.directory)
         let application = UIApplication.shared
         let backgroundTask = application.beginBackgroundTask(withName: "Archive closed tabs")
-        save(tabs: tabs, selectedID: selectedID, splits: splits, float: float)
+        save(tabs: tabs, selectedID: selectedID, splits: splits)
         queue.async {
             var succeeded = true
             do {

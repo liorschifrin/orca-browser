@@ -149,6 +149,17 @@ struct TabSplitTests {
         #expect(saved.splits.contains(TabSplit(top: top.id, bottom: bottom.id)))
     }
 
+    /// An open menu can still offer a tab that has closed since.
+    @Test func aClosedTabCantJoin() {
+        let (a, b) = (page(), page())
+        let store = store(with: [a, b])
+        defer { for tab in store.tabs { tab.teardown() } }
+        store.close(a)
+        store.openSplit(with: a)
+        #expect(store.selectedTab?.id == b.id)
+        #expect(store.visibleSplit == nil)
+    }
+
     // MARK: Layout
 
     @Test func thePagesAndDividerFillTheHeight() {

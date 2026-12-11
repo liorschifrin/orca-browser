@@ -16,7 +16,6 @@ final class BrowserStore {
     private var normalTabs: [Tab]
     private var normalSelectedID: Tab.ID
     private var normalSplits: [TabSplit] = []
-    private var normalFloat: TabFloat?
     /// Created when first entered, and gone when it is closed.
     private(set) var incognitoWindow: IncognitoWindow?
 
@@ -38,13 +37,6 @@ final class BrowserStore {
         get { space == .normal ? normalSplits : incognitoWindow?.splits ?? [] }
         set {
             if space == .normal { normalSplits = newValue } else { incognitoWindow?.splits = newValue }
-        }
-    }
-    /// The tab kept in sight over the others (see `floatingTab`).
-    private(set) var float: TabFloat? {
-        get { space == .normal ? normalFloat : incognitoWindow?.float }
-        set {
-            if space == .normal { normalFloat = newValue } else { incognitoWindow?.float = newValue }
         }
     }
     /// Every tab in both spaces, for settings that reach all live pages.
@@ -139,7 +131,6 @@ final class BrowserStore {
         }
         applyRestoredTabs(restored, selectedID: saved.selectedID, initialID: initialID)
         normalSplits = saved.splits
-        normalFloat = saved.float
         archivedTabs = saved.archived
         isRestoringSession = false
         // An early background transition must flush the merged session too;
@@ -155,7 +146,6 @@ final class BrowserStore {
             current.activate()
             current.peek?.tab.activate()
             splitPartner?.activate()
-            floatingTab?.activate()
         }
     }
 
@@ -219,7 +209,7 @@ final class BrowserStore {
     func save() {
         saveTask?.cancel()
         guard !isRestoringSession else { return }
-        TabPersistence.save(tabs: normalTabs, selectedID: normalSelectedID, splits: normalSplits, float: normalFloat)
+        TabPersistence.save(tabs: normalTabs, selectedID: normalSelectedID, splits: normalSplits)
     }
 
     /// Unloads tabs beyond the most recent few, and ones left alone too long.
@@ -228,7 +218,7 @@ final class BrowserStore {
     func enforceMemoryPolicy() {
         let now = Date.now
         guard let selected = selectedTab else { return }
-        let visible = tabsInSight
+        let visible = visibleTabs
         for tab in visible { tab.lastViewed = now }
         let visibleIDs = Set(visible.map(\.id))
 
@@ -250,7 +240,7 @@ final class BrowserStore {
 
     /// iOS says memory is short: keep only what's being looked at.
     func unloadBackgroundTabs() {
-        let visibleIDs = Set(tabsInSight.map(\.id))
+        let visibleIDs = Set(visibleTabs.map(\.id))
         for tab in allTabs where !visibleIDs.contains(tab.id) {
             tab.unload()
         }
@@ -267,17 +257,16 @@ final class BrowserStore {
     func archiveInactiveTabs(now: Date = .now) {
         let settings = AppSettings.shared
         guard !isRestoringSession, settings.autoArchiveTabs else { return }
-        // The other page of a split on screen is in use as well, and so is
-        // one floating over it.
+        // The other page of a split on screen is in use as well.
         let partnerID = normalSplits.first { $0.contains(normalSelectedID) }?.other(than: normalSelectedID)
         let closing = normalTabs.filter {
-            $0.id != partnerID && $0.id != normalFloat?.id && Self.shouldAutoArchive($0, selectedID: normalSelectedID, days: settings.autoArchiveDays, now: now)
+            $0.id != partnerID && Self.shouldAutoArchive($0, selectedID: normalSelectedID, days: settings.autoArchiveDays, now: now)
         }
         guard !closing.isEmpty else { return }
         let ids = Set(closing.map(\.id))
         let entries = archivedTabs.filter { !ids.contains($0.id) }
             + closing.map { TabPersistence.archivedEntry(for: $0, at: now, reason: .inactive) }
-        guard (try? TabPersistence.archive(closing, among: normalTabs, selectedID: normalSelectedID, splits: normalSplits, float: normalFloat, list: entries)) != nil
+        guard (try? TabPersistence.archive(closing, among: normalTabs, selectedID: normalSelectedID, splits: normalSplits, list: entries)) != nil
         else { return }
 
         normalTabs.removeAll { ids.contains($0.id) }
@@ -516,9 +505,9 @@ final class BrowserStore {
 
     /// Tells every tab whether its page is on screen: the app is open, search
     /// isn't covering the pages, and it's the current tab, the one sharing a
-    /// split with it, the floating one, or the current tab's held-link preview.
+    /// split with it, or the current tab's held-link preview.
     func updatePagesOnScreen(pagesAreShowing: Bool) {
-        let showing = Set(tabsInSight.map(\.id) + [selectedTab?.peek?.tab.id].compactMap { $0 })
+        let showing = Set(visibleTabs.map(\.id) + [selectedTab?.peek?.tab.id].compactMap { $0 })
         // Every tab, loaded or not: a tab remembers it, and tells its page
         // once one loads.
         for tab in allTabs.flatMap({ [$0] + ($0.peek.map { [$0.tab] } ?? []) }) {
@@ -567,7 +556,7 @@ final class BrowserStore {
     func select(_ tab: Tab, exitingPictureInPicture: Bool = true) {
         // Moving between the two pages of a split leaves both as they are.
         let wasVisible = visibleTabs
-        for leaving in wasVisible where !sharesScreen(leaving.id, with: tab.id) && leaving.id != float?.id { leaveScreen(leaving) }
+        for leaving in wasVisible where !sharesScreen(leaving.id, with: tab.id) { leaveScreen(leaving) }
         if tab.id != selectedTabID { selectedTab?.peek?.tab.answerDialog(.cancel) }
         for tab in wasVisible {
             tab.lastViewed = .now
@@ -577,7 +566,6 @@ final class BrowserStore {
         tab.activate()
         tab.peek?.tab.activate()
         selectedTabID = tab.id
-        stopFloatingIfShown()
         splitPartner?.activate()
         for arriving in visibleTabs {
             arriving.lastOpenedAt = .now
@@ -624,9 +612,11 @@ final class BrowserStore {
         id == other || split(of: other)?.contains(id) == true
     }
 
-    /// Both need a page, and a private page never sits beside a normal one.
+    /// Both need a page, and a private page never sits beside a normal one. An
+    /// open menu can outlive the tab it's about, so that may be gone.
     func canSplit(with tab: Tab) -> Bool {
-        guard let current = selectedTab, current.id != tab.id else { return false }
+        guard let current = selectedTab, current.id != tab.id,
+              tabs.contains(where: { $0.id == tab.id }) else { return false }
         return !current.isBlank && !tab.isBlank && current.isIncognito == tab.isIncognito
             && split(of: current.id)?.contains(tab.id) != true
     }
@@ -663,7 +653,6 @@ final class BrowserStore {
     }
 
     private func join(_ new: Tab, to current: Tab) {
-        if float?.id == new.id { float = nil }
         var joined = TabSplit(top: current.id, bottom: new.id)
         if let old = split(of: current.id) {
             joined = old
@@ -701,110 +690,11 @@ final class BrowserStore {
         let partner = split == visibleSplit ? tabs.first { $0.id == split.other(than: tab.id) } : nil
         splits.removeAll { $0 == split }
         if let partner {
-            if partner.id != float?.id { leaveScreen(partner) }
+            leaveScreen(partner)
             if selectedTabID != tab.id { select(tab) }
         }
         enforceMemoryPolicy()
         scheduleSave()
-    }
-
-    // MARK: - Floating tab
-
-    /// The tab in the small window over the current one, which stays loaded
-    /// and running. It is an ordinary tab otherwise: opening it, alone or in a
-    /// split, ends its floating.
-    var floatingTab: Tab? {
-        guard let float, !sharesScreen(float.id, with: selectedTabID) else { return nil }
-        return tabs.first { $0.id == float.id }
-    }
-
-    /// Everything on screen: the current tab, the one sharing it, then the
-    /// floating one.
-    var tabsInSight: [Tab] { visibleTabs + [floatingTab].compactMap { $0 } }
-
-    /// Any tab with a page, unless it's the current one. The page beside the
-    /// current one can: that ends the split.
-    func canFloat(_ tab: Tab) -> Bool {
-        !tab.isBlank && tab.id != selectedTabID && tab.id != floatingTab?.id
-    }
-
-    /// Shows `tab` in the small window, in place of the one there, if any. It
-    /// goes where the last one was.
-    func startFloating(_ tab: Tab) {
-        guard canFloat(tab) else { return }
-        let replaced = floatingTab
-        if tab.id == splitPartner?.id { splits.removeAll { $0.contains(tab.id) } }
-        float = TabFloat(id: tab.id, place: untuckedPlace)
-        if let replaced { leaveScreen(replaced) }
-        tab.activate()
-        tab.exitPictureInPicture()
-        enforceMemoryPolicy()
-        scheduleSave()
-    }
-
-    /// The current tab shrinks into the small window, over the tab used before
-    /// it. Without another tab to show, a blank one opens: then it returns true.
-    @discardableResult
-    func floatCurrent() -> Bool {
-        guard let current = selectedTab, !current.isBlank else { return false }
-        let floating = floatingTab
-        let beside = splitPartner
-        let next = beside
-            ?? tabsByRecency.last { $0.id != current.id && $0.id != floating?.id && !$0.isBlank }
-            ?? floating
-        if beside != nil { splits.removeAll { $0.contains(current.id) } }
-        // Set before `select`, which leaves the floating page running.
-        float = TabFloat(id: current.id, place: untuckedPlace)
-        if let floating, floating.id != next?.id { leaveScreen(floating) }
-        if let next {
-            select(next)
-            return false
-        }
-        let blank = makeTab(isIncognito: current.isIncognito)
-        watch([blank])
-        tabs.append(blank)
-        select(blank)
-        return true
-    }
-
-    private var untuckedPlace: TabFloat.Place {
-        var place = float?.place ?? TabFloat.Place()
-        place.isTucked = false
-        return place
-    }
-
-    /// The floating page and the current one trade places, both still running.
-    func swapFloating() {
-        guard let floating = floatingTab, let current = selectedTab else { return }
-        // A blank tab has nothing to keep an eye on.
-        float = current.isBlank ? nil : float.map { TabFloat(id: current.id, place: $0.place) }
-        select(floating)
-    }
-
-    func placeFloating(_ place: TabFloat.Place) {
-        guard float != nil else { return }
-        float?.place = place
-        scheduleSave()
-    }
-
-    /// Closes the small window. The tab stays open behind the others.
-    func stopFloating() {
-        let floating = floatingTab
-        float = nil
-        floating.map(leaveScreen)
-        enforceMemoryPolicy()
-        scheduleSave()
-    }
-
-    /// A held link's page goes into the small window.
-    func adoptPreviewFloating(_ page: Tab) {
-        adoptPreview(page, inBackground: true)
-        startFloating(page)
-    }
-
-    /// The floating tab was opened some other way.
-    private func stopFloatingIfShown() {
-        if let float, sharesScreen(float.id, with: selectedTabID) { self.float = nil }
     }
 
     // MARK: - Closing
@@ -816,7 +706,6 @@ final class BrowserStore {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return false }
         let wasSelected = tab.id == selectedTabID
         let partner = split(of: tab.id).flatMap { split in tabs.first { $0.id == split.other(than: tab.id) } }
-        if float?.id == tab.id { float = nil }
         archiveClosed(tab)
 
         tabs.remove(at: index)
@@ -832,13 +721,11 @@ final class BrowserStore {
             scheduleSave()
             return true
         }
-        if wasSelected, let previous = partner
-            ?? tabs.filter({ $0.id != float?.id }).max(by: { $0.recency < $1.recency }) ?? tabs.first {
+        if wasSelected, let previous = partner ?? tabs.max(by: { $0.recency < $1.recency }) {
             // Fall back to the page beside it, or the tab you were on before.
             previous.activate()
             previous.lastOpenedAt = .now
             selectedTabID = previous.id
-            stopFloatingIfShown()
             splitPartner?.activate()
             enforceMemoryPolicy()
         }
@@ -862,7 +749,7 @@ final class BrowserStore {
         guard space == .normal, !isRestoringSession, !tab.isBlank, !tab.isIncognito else { return }
         let entry = TabPersistence.archivedEntry(for: tab, at: .now, reason: .closed)
         archivedTabs = archivedTabs.filter { $0.id != entry.id } + [entry]
-        TabPersistence.archiveInBackground([tab], among: normalTabs, selectedID: normalSelectedID, splits: normalSplits, float: normalFloat, list: archivedTabs) { [weak self, revision = tab.snapshotRevision] in
+        TabPersistence.archiveInBackground([tab], among: normalTabs, selectedID: normalSelectedID, splits: normalSplits, list: archivedTabs) { [weak self, revision = tab.snapshotRevision] in
             self?.archiveFailed(entry, snapshotRevision: revision)
         }
         closedPictureRevisions[entry.id] = tab.snapshotRevision
@@ -953,7 +840,7 @@ final class BrowserStore {
 
     private func switchSpace(to newSpace: Space) {
         guard newSpace != space else { return }
-        for leaving in tabsInSight { leaveScreen(leaving) }
+        for leaving in visibleTabs { leaveScreen(leaving) }
         selectedTab?.peek?.tab.answerDialog(.cancel)
         slide = nil
         if space == .incognito {
@@ -968,7 +855,6 @@ final class BrowserStore {
             entering.peek?.tab.activate()
             entering.lastOpenedAt = .now
             splitPartner?.activate()
-            floatingTab?.activate()
         }
         enforceMemoryPolicy()
     }

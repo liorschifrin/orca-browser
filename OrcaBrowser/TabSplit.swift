@@ -112,14 +112,14 @@ struct SplitDivider: View {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
             // Easier to hit than it looks.
             .contentShape(Rectangle().inset(by: -10))
+            .accessibilityElement()
             .onTapGesture { if !HoldMenu.shared.ownsTouch { HoldMenu.shared.open(menuItems(), from: frame) } }
             .holdMenu(menuItems)
             .highPriorityGesture(
-            DragGesture(minimumDistance: 4, coordinateSpace: .named("splitPages"))
-                .onChanged(onDrag)
-                .onEnded(onDragEnd)
-        )
-        .accessibilityElement()
-        .accessibilityLabel("Split divider")
+                DragGesture(minimumDistance: 4, coordinateSpace: .named("splitPages"))
+                    .onChanged(onDrag)
+                    .onEnded(onDragEnd)
+            )
+            .accessibilityLabel("Split divider")
     }
 }
