@@ -76,11 +76,13 @@ Re-read status after each action so messages received during a build are include
 Duplicate messages are safe: installed entries are not built again. A notification
 never authorizes clearing a phone/build pause. Empty queues and full slots do
 not touch the phone. Failed builds/installations retain their entry and pause
-automatic attempts globally. If the phone is locked or disconnected, report it
-and stop; when the user says “build next,” use `next` without `--automatic`.
+automatic attempts globally, saying whether signing, the phone or the build
+stopped it. Pass that reason on and stop (see `docs/phone-connection.md`); when the
+user says “build next,” use `next` without `--automatic`.
 An interrupted build remains `building`; inspect its log and the actual slot
 status, then use `ready`, `defer`, or `release` to resolve it before continuing.
-The slot claimed by a failed build may still be held; it is never silently freed.
+A build that never reached the phone gives back the slot it had just claimed; a
+slot the branch already held stays held.
 
 All worktrees share `~/.orca-slots/queue.json` and file locks. `ORCA_SLOTS_DIR`
 overrides this directory, including for the underlying ship script. Registration

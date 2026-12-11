@@ -17,6 +17,18 @@ def run(args, cwd=None, capture=False, env=None):
     return subprocess.run(args, cwd=cwd, text=True, capture_output=capture, env=env)
 
 
+def failure(code, item):
+    """Say what stopped a build, from the shipper's exit code. None means it didn't fail."""
+    if code in (0, 3):  # 3: another branch took the slot first
+        return None
+    reason = {
+        5: 'Xcode can’t sign. Sign in on the Mac: Xcode > Settings > Accounts > +.',
+        6: 'The phone couldn’t be reached, or refused the install. Unlock it and check it’s on Wi-Fi.',
+    }.get(code, f'“{item["label"]}” stopped with exit {code}. Read {item["worktree"]}/build/ship-to-phone.log. '
+                'Branches without the newest ship script also report phone and signing problems this way.')
+    return f'{reason} Then say “build next”.'
+
+
 def revision(root):
     """Return a clean worktree’s commit, rejecting pending or untracked changes."""
     head = run(['git', 'rev-parse', 'HEAD'], root, True)
@@ -146,12 +158,13 @@ class Queue:
                 """Record installation results without releasing a possibly occupied slot."""
                 current = next(i for i in data['items'] if i['worktree'] == root)
                 current['state'] = 'installed' if code == 0 else 'ready'
-                current['detail'] = 'Awaiting your feedback in the owning thread.' if code == 0 else f'Build/install exited {code}; inspect the build log before retrying.'
+                reason = failure(code, snapshot)
+                current['detail'] = 'Awaiting your feedback in the owning thread.' if code == 0 else reason or 'The slot was taken first; waiting for another.'
                 if not unchanged:
                     current['state'] = 'stale'
                     current['detail'] = 'Worktree changed during the build. Installed version is unverified; inspect before re-registering or releasing its slot.'
-                if code not in (0, 3):
-                    data['paused'] = 'Build or phone unavailable. Say “build next” when ready to retry.'
+                if reason:
+                    data['paused'] = reason
             self.update(finish)
 
 

@@ -51,7 +51,9 @@ Rules:
 - Both slots held by other branches: the script exits 3 and builds nothing.
   Report each holder, its label and age, and let the user decide. Never take a
   slot unasked; if told to, use `--takeover N`.
-- Phone locked or unplugged: say so and stop.
+- The script connects to the phone by itself, on the same Wi-Fi or a different
+  one. Exit 5 means Xcode can't sign and exit 6 means the phone can't be reached:
+  follow `docs/phone-connection.md`, then say what's needed and stop.
 - Builds go to the iPhone. Add `--ipad` only when the thread is about the iPad or the user asks.
 - `--status` shows who holds each slot and the regular app.
 - `--as-main` installs your branch over the regular app, only when the user asks.
