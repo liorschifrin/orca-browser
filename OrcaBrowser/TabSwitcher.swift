@@ -31,6 +31,8 @@ struct TabSwitcher: View {
     /// Opens a tab below the current one.
     let onSplit: (Tab) -> Void
     let onEndSplit: (Tab) -> Void
+    /// Opens a tab in the small window over the current one.
+    let onFloat: (Tab) -> Void
     /// Flips between the normal tabs and the incognito window.
     let onToggleIncognito: () -> Void
     let onCloseIncognito: () -> Void
@@ -113,6 +115,7 @@ struct TabSwitcher: View {
         onClose: @escaping (Tab) -> Void,
         onSplit: @escaping (Tab) -> Void,
         onEndSplit: @escaping (Tab) -> Void,
+        onFloat: @escaping (Tab) -> Void,
         onToggleIncognito: @escaping () -> Void,
         onCloseIncognito: @escaping () -> Void,
         onLeaveStart: @escaping () -> Void
@@ -125,6 +128,7 @@ struct TabSwitcher: View {
         self.onClose = onClose
         self.onSplit = onSplit
         self.onEndSplit = onEndSplit
+        self.onFloat = onFloat
         self.onToggleIncognito = onToggleIncognito
         self.onCloseIncognito = onCloseIncognito
         self.onLeaveStart = onLeaveStart
@@ -250,9 +254,11 @@ struct TabSwitcher: View {
                     showsLivePage: isCurrent && !livePageReleased,
                     split: cardSplit(of: tab),
                     canSplit: store.canSplit(with: tab),
+                    canFloat: store.canFloat(tab),
                     onSelect: { leave(to: tab) { onSelect(tab) } },
                     onClose: { closeCard(tab) },
                     onSplit: { leave(to: tab) { onSplit(tab) } },
+                    onFloat: { leave(toID: currentID) { onFloat(tab) } },
                     onEndSplit: { onEndSplit(tab) }
                 )
                 // Paging changes `position` every frame; only cards whose
@@ -362,6 +368,7 @@ struct TabSwitcher: View {
     private func pagingGesture(_ metrics: StackMetrics) -> some Gesture {
         DragGesture(minimumDistance: 8)
             .onChanged { value in
+                guard !HoldMenu.shared.ownsTouch else { return }
                 InteractionBudget.shared.interacted()
                 if isHorizontalDrag == nil {
                     isHorizontalDrag = abs(value.translation.width) > abs(value.translation.height)
@@ -419,15 +426,19 @@ struct TabSwitcher: View {
     /// Swells `tab`'s card to full screen, then calls `finish`, which should
     /// remove the switcher (revealing the real page underneath).
     private func leave(to tab: Tab, then finish: @escaping () -> Void) {
+        leave(toID: tab.id, then: finish)
+    }
+
+    private func leave(toID id: Tab.ID, then finish: @escaping () -> Void) {
         guard leavingID == nil else { return }
 
-        guard tabs.contains(where: { $0.id == tab.id }) else {
+        guard tabs.contains(where: { $0.id == id }) else {
             finish()
             return
         }
         // Start the animation first. The selection callback activates the
         // page after it finishes; WebKit cannot hold up the first frame.
-        leavingID = tab.id
+        leavingID = id
         onLeaveStart()
         withAnimation(.spring(duration: Self.exitDuration, bounce: 0)) {
             leaving = true

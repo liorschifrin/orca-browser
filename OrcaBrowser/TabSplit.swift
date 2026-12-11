@@ -92,36 +92,34 @@ struct SplitLayout {
     }
 }
 
-/// The strip between the two pages. Drag it to resize them, tap it for what
-/// else can be done.
+/// The strip between the two pages. Drag it to resize them, tap or hold it for
+/// what else can be done.
 struct SplitDivider: View {
     let isDragging: Bool
-    let onSwap: () -> Void
-    let onEnd: () -> Void
+    let menuItems: () -> [HoldMenuItem]
     /// Where the finger is, in the pages' own space.
     let onDrag: (DragGesture.Value) -> Void
     let onDragEnd: (DragGesture.Value) -> Void
+    @State private var frame = CGRect.zero
 
     var body: some View {
-        Menu {
-            Button("Swap Pages", systemImage: "arrow.up.arrow.down", action: onSwap)
-            Button("End Split", systemImage: "rectangle", action: onEnd)
-        } label: {
-            Capsule()
-                .fill(isDragging ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                .frame(width: 44, height: 5)
-                .frame(maxWidth: .infinity)
-                .frame(height: SplitLayout.dividerHeight)
-                .background(Color(.secondarySystemBackground))
-                // Easier to hit than it looks.
-                .contentShape(Rectangle().inset(by: -10))
-        }
-        .buttonStyle(.plain)
-        .highPriorityGesture(
+        Capsule()
+            .fill(isDragging ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+            .frame(width: 44, height: 5)
+            .frame(maxWidth: .infinity)
+            .frame(height: SplitLayout.dividerHeight)
+            .background(Color(.secondarySystemBackground))
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+            // Easier to hit than it looks.
+            .contentShape(Rectangle().inset(by: -10))
+            .onTapGesture { if !HoldMenu.shared.ownsTouch { HoldMenu.shared.open(menuItems(), from: frame) } }
+            .holdMenu(menuItems)
+            .highPriorityGesture(
             DragGesture(minimumDistance: 4, coordinateSpace: .named("splitPages"))
                 .onChanged(onDrag)
                 .onEnded(onDragEnd)
         )
+        .accessibilityElement()
         .accessibilityLabel("Split divider")
     }
 }

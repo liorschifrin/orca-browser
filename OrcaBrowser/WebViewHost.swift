@@ -21,6 +21,10 @@ struct WebViewHost: UIViewRepresentable {
     var onTouch: (() -> Void)?
     /// The page on screen got a new size, as when a split is resized.
     var onResize: (() -> Void)?
+    /// The page is shown scaled down in the floating window: only to look at.
+    var isFloating = false
+    /// Of the page's lower corners, which are the floating window's too.
+    var cornerRadius: CGFloat = 0
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -35,8 +39,14 @@ struct WebViewHost: UIViewRepresentable {
         container.show(webView)
         // Hidden views take no touches and cost almost nothing to render.
         webView.isHidden = !(isActive || keepsVisible)
-        context.coordinator.onPreviewLink = isActive ? onPreviewLink : nil
-        container.onTouch = isActive ? onTouch : nil
+        context.coordinator.onPreviewLink = isActive && !isFloating ? onPreviewLink : nil
+        container.onTouch = isActive && !isFloating ? onTouch : nil
+        container.isUserInteractionEnabled = !isFloating
+        container.layer.cornerRadius = cornerRadius
+        container.layer.cornerCurve = .continuous
+        container.layer.maskedCorners = [.layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+        // Wherever the window is, its page has nothing to keep clear of.
+        (webView as? PageWebView)?.ignoresSafeArea = isFloating
         container.onResize = isActive ? onResize : nil
         if isActive { onVisible?() }
     }
@@ -337,13 +347,13 @@ enum LinkPress {
 /// One list controls the live peek and its tab card. Adding an action here
 /// automatically gives it space in both places.
 enum PeekAction {
-    case newTab, split, backgroundTab, copyLink, addToPlay
+    case newTab, split, floating, backgroundTab, copyLink, addToPlay
 
     /// The actions that apply to the page being peeked. A peek that isn't over
-    /// a tab (in History) has nothing to split the screen with.
+    /// a tab (in History) has nothing to share the screen with.
     static func available(for url: URL, allowsSplit: Bool = true) -> [PeekAction] {
         var actions: [PeekAction] = allowsSplit
-            ? [.newTab, .split, .backgroundTab, .copyLink]
+            ? [.newTab, .split, .floating, .backgroundTab, .copyLink]
             : [.newTab, .backgroundTab, .copyLink]
         if Tab.isYouTube(url) { actions.append(.addToPlay) }
         return actions
@@ -353,6 +363,7 @@ enum PeekAction {
         switch self {
         case .newTab: "Open a New Tab"
         case .split: "Open in Split"
+        case .floating: "Open Floating"
         case .backgroundTab: "Open in Background Tab"
         case .copyLink: "Copy Link"
         case .addToPlay: "Add Video to Play"
@@ -363,6 +374,7 @@ enum PeekAction {
         switch self {
         case .newTab: "plus.square"
         case .split: "rectangle.split.1x2"
+        case .floating: "pip"
         case .backgroundTab: "plus.square.on.square"
         case .copyLink: "doc.on.doc"
         case .addToPlay: "text.badge.plus"
@@ -472,8 +484,9 @@ struct LinkPreview: View {
     let animateEntrance: Bool
     let onPresented: () -> Void
     let onOpenNewTab: () -> Void
-    /// Nil where the screen can't be split.
+    /// Both nil where there's no page to share the screen with.
     let onOpenSplit: (() -> Void)?
+    let onOpenFloating: (() -> Void)?
     let onOpenBackground: () -> Void
     let onOpen: (URL) -> Void
     let onDismiss: () -> Void
@@ -484,7 +497,7 @@ struct LinkPreview: View {
 
     init(url: URL, previewTab: Tab, bottomInset: CGFloat, animateEntrance: Bool,
          onPresented: @escaping () -> Void, onOpenNewTab: @escaping () -> Void,
-         onOpenSplit: (() -> Void)? = nil,
+         onOpenSplit: (() -> Void)? = nil, onOpenFloating: (() -> Void)? = nil,
          onOpenBackground: @escaping () -> Void, onOpen: @escaping (URL) -> Void,
          onDismiss: @escaping () -> Void) {
         self.url = url
@@ -494,6 +507,7 @@ struct LinkPreview: View {
         self.onPresented = onPresented
         self.onOpenNewTab = onOpenNewTab
         self.onOpenSplit = onOpenSplit
+        self.onOpenFloating = onOpenFloating
         self.onOpenBackground = onOpenBackground
         self.onOpen = onOpen
         self.onDismiss = onDismiss
@@ -593,6 +607,7 @@ struct LinkPreview: View {
         switch action {
         case .newTab: promote(onOpenNewTab)
         case .split: promote(onOpenSplit ?? onOpenNewTab)
+        case .floating: promote(onOpenFloating ?? onOpenNewTab)
         case .backgroundTab: promote(onOpenBackground)
         case .copyLink:
             ClipboardCache.shared.copy(currentURL)

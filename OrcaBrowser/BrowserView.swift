@@ -13,6 +13,8 @@ struct BrowserView: View {
     @State private var draggedTopHeight: CGFloat?
     @State private var dragStartTopHeight: CGFloat = 0
     @State private var isDraggingDivider = false
+    /// How far the floating window has been dragged from its corner.
+    @State private var floatDrag = CGSize.zero
     /// The room for pages (see `pagesArea`), for actions outside the page.
     @State private var lastArea = CGRect.zero
     /// The keyboard's frame on screen, while it's up.
@@ -110,6 +112,10 @@ struct BrowserView: View {
                         store.endSplit(keeping: tab)
                         switcherReloadTrigger += 1
                     },
+                    onFloat: { tab in
+                        closeSwitcher()
+                        withAnimation(.easeOut(duration: 0.25)) { store.startFloating(tab) }
+                    },
                     onToggleIncognito: toggleIncognito,
                     onCloseIncognito: { isConfirmingCloseIncognito = true },
                     onLeaveStart: { isExitingSwitcher = true }
@@ -145,6 +151,10 @@ struct BrowserView: View {
                     onOpenSplit: {
                         guard let page = takePeek(of: tab) else { return }
                         withAnimation(.easeOut(duration: 0.25)) { store.adoptPreviewInSplit(page) }
+                    },
+                    onOpenFloating: {
+                        guard let page = takePeek(of: tab) else { return }
+                        withAnimation(.easeOut(duration: 0.25)) { store.adoptPreviewFloating(page) }
                     },
                     onOpenBackground: {
                         if let page = takePeek(of: tab) { store.adoptPreview(page, inBackground: true) }
@@ -204,9 +214,11 @@ struct BrowserView: View {
                 )
             }
 
+            HoldMenuOverlay()
+
             // Hides the screen in the iOS app switcher, but only when what was
             // last on screen is private.
-            if scenePhase != .active, store.selectedTab?.isIncognito == true {
+            if scenePhase != .active, store.tabsInSight.contains(where: \.isIncognito) {
                 Color(.systemBackground).ignoresSafeArea()
                 Label("Orca", systemImage: "eye.slash.fill")
                     .font(.title2.weight(.semibold))
@@ -273,7 +285,7 @@ struct BrowserView: View {
                 }
                 // Opening the app with this tab's video in picture in picture
                 // brings the video back into the page.
-                for tab in store.visibleTabs {
+                for tab in store.tabsInSight {
                     tab.exitPictureInPicture()
                     // Its page may have been closed to free memory while away.
                     tab.reloadAfterCrashIfVisible()
@@ -451,9 +463,10 @@ struct BrowserView: View {
         }
     }
 
-    /// The current tab, the one beside it, and a held link's preview.
+    /// The current tab, the one beside it, the floating one, and a held link's
+    /// preview.
     private var tabsOnScreen: [Tab.ID?] {
-        [store.selectedTabID, store.splitPartner?.id, store.selectedTab?.peek?.tab.id]
+        [store.selectedTabID, store.splitPartner?.id, store.floatingTab?.id, store.selectedTab?.peek?.tab.id]
     }
 
     /// The app is open and search isn't covering the pages.
@@ -461,7 +474,7 @@ struct BrowserView: View {
 
     /// An Incognito tab or an Incognito search is what's on screen.
     private var isShowingPrivately: Bool {
-        isSearching ? searchIsIncognito : store.selectedTab?.isIncognito == true
+        isSearching ? searchIsIncognito : store.tabsInSight.contains(where: \.isIncognito)
     }
 
     private func archiveInactiveTabs() {
@@ -473,10 +486,10 @@ struct BrowserView: View {
     }
 
     /// The tab whose video the playback bar controls: the current one, or the
-    /// page beside it, so the bar stays while you use the other page.
-    private var playbackTab: Tab? { store.visibleTabs.first(where: \.playback.isAvailable) }
+    /// page beside or floating over it, so the bar stays while you use another.
+    private var playbackTab: Tab? { store.tabsInSight.first(where: \.playback.isAvailable) }
 
-    private var chaptersTab: Tab? { store.visibleTabs.first(where: \.isShowingChapters) }
+    private var chaptersTab: Tab? { store.tabsInSight.first(where: \.isShowingChapters) }
 
     /// Room the playback bar takes above the bottom bar: none unless there's
     /// a watch page on screen.
@@ -549,7 +562,7 @@ struct BrowserView: View {
     }
 
     private func dividerDragged(_ value: DragGesture.Value, in area: CGRect) {
-        guard let split = store.visibleSplit else { return }
+        guard let split = store.visibleSplit, !HoldMenu.shared.ownsTouch else { return }
         if !isDraggingDivider {
             isDraggingDivider = true
             dragStartTopHeight = splitLayout(split, in: area).topHeight
@@ -611,18 +624,98 @@ struct BrowserView: View {
         return page
     }
 
-    private var splitActions: SplitActions {
-        SplitActions(
-            isSplit: store.visibleSplit != nil,
-            candidateName: store.splitCandidate?.displayName,
-            onSplitWithCandidate: {
-                guard let tab = store.splitCandidate else { return }
-                withAnimation(.easeOut(duration: 0.25)) { store.openSplit(with: tab) }
+    /// What holding the tabs button offers.
+    private var tabsMenu: [HoldMenuItem] {
+        if store.visibleSplit != nil { return splitMenu }
+        guard let tab = store.selectedTab, !tab.isBlank else { return [] }
+        var items: [HoldMenuItem] = []
+        if let other = store.splitCandidate {
+            items.append(HoldMenuItem(title: "Split with \(other.displayName)", icon: "rectangle.split.1x2") {
+                withAnimation(.easeOut(duration: 0.25)) { store.openSplit(with: other) }
+            })
+        }
+        items.append(HoldMenuItem(title: "New Tab in Split", icon: "plus.rectangle") { openSearch(inSplit: true) })
+        items.append(HoldMenuItem(title: "Float This Page", icon: "pip") {
+            var openedBlank = false
+            withAnimation(.spring(duration: 0.35, bounce: 0)) { openedBlank = store.floatCurrent() }
+            if openedBlank { openSearch() }
+        })
+        return items
+    }
+
+    /// The same from the tabs button and the divider.
+    private var splitMenu: [HoldMenuItem] {
+        [
+            HoldMenuItem(title: "Swap Pages", icon: "arrow.up.arrow.down", action: swapSplit),
+            HoldMenuItem(title: "Float Other Page", icon: "pip") {
+                guard let other = store.splitPartner else { return }
+                withAnimation(.spring(duration: 0.35, bounce: 0)) { store.startFloating(other) }
             },
-            onNewTabInSplit: { openSearch(inSplit: true) },
-            onSwap: swapSplit,
-            onEnd: { endSplit(in: lastArea) }
-        )
+            HoldMenuItem(title: "End Split", icon: "rectangle") { endSplit(in: lastArea) }
+        ]
+    }
+
+    // MARK: - Floating tab
+
+    private func floatingLayout(in area: CGRect) -> FloatingLayout {
+        // The keyboard of a page, not of search, which covers the pages.
+        let covered = isSearching ? 0 : keyboardFrame.map { max(0, area.maxY - $0.minY) } ?? 0
+        return FloatingLayout(area: area.size, covered: covered)
+    }
+
+    /// Where the floating window is now, finger included.
+    private func floatingFrame(in area: CGRect) -> CGRect {
+        floatingLayout(in: area).frame(at: store.float?.place ?? TabFloat.Place())
+            .offsetBy(dx: floatDrag.width, dy: floatDrag.height)
+    }
+
+    private func floatReleased(_ value: DragGesture.Value, in area: CGRect) {
+        guard floatDrag != .zero, let place = store.float?.place else { return }
+        let layout = floatingLayout(in: area)
+        let rest = layout.frame(at: place)
+        let center = CGPoint(x: rest.midX + value.translation.width, y: rest.midY + value.translation.height)
+        let predicted = CGPoint(x: rest.midX + value.predictedEndTranslation.width, y: rest.midY + value.predictedEndTranslation.height)
+        withAnimation(.spring(duration: 0.35, bounce: 0.15)) {
+            store.placeFloating(layout.release(center: center, predicted: predicted))
+            floatDrag = .zero
+        }
+    }
+
+    private func floatTapped() {
+        guard !HoldMenu.shared.ownsTouch, var place = store.float?.place else { return }
+        withAnimation(.spring(duration: 0.35, bounce: 0)) {
+            if place.isTucked {
+                place.isTucked = false
+                store.placeFloating(place)
+            } else {
+                store.swapFloating()
+            }
+        }
+    }
+
+    private func stopFloating() {
+        withAnimation(.easeOut(duration: 0.2)) { store.stopFloating() }
+    }
+
+    private func floatMenu(for tab: Tab) -> [HoldMenuItem] {
+        var items: [HoldMenuItem] = []
+        if store.canSplit(with: tab) {
+            items.append(HoldMenuItem(title: "Open in Split", icon: "rectangle.split.1x2") {
+                withAnimation(.spring(duration: 0.35, bounce: 0)) { store.openSplit(with: tab) }
+            })
+        }
+        items.append(HoldMenuItem(title: "Stop Floating", icon: "pip.exit", action: stopFloating))
+        items.append(HoldMenuItem(title: "Close Tab", icon: "xmark", isDestructive: true) {
+            withAnimation(.easeOut(duration: 0.2)) { _ = store.close(tab) }
+        })
+        return items
+    }
+
+    /// Room to leave at the bottom for a floating window in this corner.
+    private func floatClearance(isLeading: Bool, in area: CGRect) -> CGFloat {
+        guard store.floatingTab != nil, let place = store.float?.place, !place.isTop, !place.isTucked,
+              place.isLeading == isLeading else { return 0 }
+        return floatingLayout(in: area).size.height + FloatingLayout.margin
     }
 
     /// The divider, the outline of the page the bar is about, and the pages
@@ -640,8 +733,7 @@ struct BrowserView: View {
             .accessibilityHidden(true)
         SplitDivider(
             isDragging: isDraggingDivider,
-            onSwap: swapSplit,
-            onEnd: { endSplit(in: area) },
+            menuItems: { splitMenu },
             onDrag: { dividerDragged($0, in: area) },
             onDragEnd: { dividerReleased($0, in: area) }
         )
@@ -683,13 +775,18 @@ struct BrowserView: View {
 
     private func pages(in area: CGRect) -> some View {
         ZStack(alignment: .bottom) {
-            // All tabs stay mounted; only the selected one, and the one
-            // sharing a split with it, are visible.
+            let floatingID = store.floatingTab?.id
+            // All tabs stay mounted; only the selected one, the one sharing a
+            // split with it, and the floating one are visible.
             ForEach(store.tabs.filter(\.isLoaded)) { tab in
-                let frame = pageFrame(of: tab.id, in: area)
+                let isFloating = tab.id == floatingID
+                let layout = floatingLayout(in: area)
+                // The floating page is laid out full width, then scaled down.
+                let frame = isFloating ? layout.pageFrame(in: floatingFrame(in: area)) : pageFrame(of: tab.id, in: area)
+                let size = isFloating ? layout.pageSize : frame.size
                 WebViewHost(
                     webView: tab.webView!,
-                    isActive: store.sharesScreen(tab.id, with: store.selectedTabID),
+                    isActive: isFloating || store.sharesScreen(tab.id, with: store.selectedTabID),
                     keepsVisible: store.slide.map { store.sharesScreen(tab.id, with: $0.outgoing) } ?? false,
                     onPreviewLink: { url in
                         store.focusSplitPage(tab)
@@ -701,11 +798,21 @@ struct BrowserView: View {
                         tab.reloadAfterCrashIfVisible()
                     },
                     onTouch: { store.focusSplitPage(tab) },
-                    onResize: { tab.pageScrolled() }
+                    onResize: { tab.pageScrolled() },
+                    isFloating: isFloating,
+                    cornerRadius: isFloating ? FloatingLayout.cornerRadius / layout.scale : 0
                 )
-                .frame(width: frame.width, height: frame.height)
-                .position(x: frame.midX + slideOffset(for: tab), y: frame.midY)
-                .zIndex(store.slide.map { store.sharesScreen(tab.id, with: $0.incoming) } == true ? 1 : 0)
+                .modifier(PagePlacement(
+                    size: size,
+                    scale: isFloating ? layout.scale : 1,
+                    center: CGPoint(x: frame.midX + slideOffset(for: tab), y: frame.midY)
+                ))
+                .zIndex(isFloating ? 3 : store.slide.map { store.sharesScreen(tab.id, with: $0.incoming) } == true ? 1 : 0)
+                .accessibilityHidden(isFloating)
+            }
+
+            if let tab = store.floatingTab, let place = store.float?.place {
+                floatingWindow(tab, place: place, in: area)
             }
 
             if let partner = store.splitPartner {
@@ -720,7 +827,7 @@ struct BrowserView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.bottom, barHeight + playbackBarHeight)
+            .padding(.bottom, barHeight + playbackBarHeight + floatClearance(isLeading: false, in: area))
             .animation(.easeOut(duration: 0.25), value: sponsorSecondsLeft != nil)
 
             if let tab = playbackTab, settings.showsPlaybackBar {
@@ -747,7 +854,8 @@ struct BrowserView: View {
                     .accessibilityLabel("Translate in Chrome")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, 12)
-                    .padding(.bottom, barHeight + playbackBarHeight + area.height - frame.maxY + 12)
+                    .padding(.bottom, barHeight + playbackBarHeight
+                        + max(area.height - frame.maxY, floatClearance(isLeading: true, in: area)) + 12)
                 }
 
                 if settings.showsArchiveButton, tab.isArticle, !isSwitching, let url = tab.url,
@@ -763,7 +871,8 @@ struct BrowserView: View {
                     .accessibilityLabel("Open in archive.ph")
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.trailing, 12)
-                    .padding(.bottom, barHeight + playbackBarHeight + area.height - frame.maxY + 12)
+                    .padding(.bottom, barHeight + playbackBarHeight
+                        + max(area.height - frame.maxY, floatClearance(isLeading: false, in: area)) + 12)
                 }
             }
 
@@ -772,6 +881,44 @@ struct BrowserView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .coordinateSpace(name: "splitPages")
         .onChange(of: area, initial: true) { lastArea = area }
+    }
+
+    /// The small window around the floating page, which is drawn between its
+    /// background and the rest of it.
+    @ViewBuilder
+    private func floatingWindow(_ tab: Tab, place: TabFloat.Place, in area: CGRect) -> some View {
+        let layout = floatingLayout(in: area)
+        let window = floatingFrame(in: area)
+        let page = layout.pageFrame(in: window)
+        RoundedRectangle(cornerRadius: FloatingLayout.cornerRadius, style: .continuous)
+            .fill(Color(.systemBackground))
+            .shadow(color: .black.opacity(0.35), radius: 14, y: 4)
+            .frame(width: window.width, height: window.height)
+            .position(x: window.midX, y: window.midY)
+            .zIndex(2)
+            .allowsHitTesting(false)
+        pageStandIn(tab, in: CGRect(origin: .zero, size: layout.pageSize))
+            .frame(width: layout.pageSize.width, height: layout.pageSize.height)
+            .clipShape(.rect(
+                bottomLeadingRadius: FloatingLayout.cornerRadius / layout.scale,
+                bottomTrailingRadius: FloatingLayout.cornerRadius / layout.scale
+            ))
+            .scaleEffect(layout.scale)
+            .position(x: page.midX, y: page.midY)
+            .zIndex(4)
+            .allowsHitTesting(false)
+        FloatingTabChrome(
+            tab: tab,
+            place: place,
+            onTap: floatTapped,
+            onClose: stopFloating,
+            menuItems: { floatMenu(for: tab) },
+            onDrag: { if !HoldMenu.shared.ownsTouch { floatDrag = $0.translation } },
+            onDragEnd: { floatReleased($0, in: area) }
+        )
+        .frame(width: window.width, height: window.height)
+        .position(x: window.midX, y: window.midY)
+        .zIndex(5)
     }
 
     /// What covers a tab's page while it has nothing to show.
@@ -823,7 +970,7 @@ struct BrowserView: View {
                             siteMenu = SiteMenuTarget(tab: tab, site: site)
                         },
                         onShowTabs: openSwitcher,
-                        splitActions: splitActions,
+                        tabsMenu: { tabsMenu },
                         onShowBuildNotes: { isShowingBuildNotes = true },
                         onVoiceSearch: openVoiceQuery
                     )
@@ -891,12 +1038,11 @@ struct BrowserView: View {
     // MARK: - Page dialogs
 
     /// The tab whose page is waiting on a dialog: the held link's page if it
-    /// asked, else the current page, else the one beside it.
+    /// asked, else the current page, else the one beside or floating over it.
     private var dialogTab: Tab? {
         guard let tab = store.selectedTab else { return nil }
         if let peekTab = tab.peek?.tab, peekTab.dialog != nil { return peekTab }
-        if tab.dialog == nil, let partner = store.splitPartner, partner.dialog != nil { return partner }
-        return tab
+        return store.tabsInSight.first { $0.dialog != nil } ?? tab
     }
 
     private var dialogTitle: String {

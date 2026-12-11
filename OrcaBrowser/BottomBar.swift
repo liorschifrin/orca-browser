@@ -17,7 +17,7 @@ struct BottomBar: View {
     let onSiteMenu: () -> Void
     let onShowTabs: () -> Void
     /// What holding the tabs button offers.
-    let splitActions: SplitActions
+    let tabsMenu: () -> [HoldMenuItem]
     /// Called when the build stamp is pressed and held.
     let onShowBuildNotes: () -> Void
     /// Called with the selected destination address for a finished voice search.
@@ -26,6 +26,7 @@ struct BottomBar: View {
     @State private var plusButtonFrame = CGRect.zero
     @State private var backButtonFrame = CGRect.zero
     @State private var showHistory = false
+    @State private var isHoldingTabs = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -33,8 +34,7 @@ struct BottomBar: View {
 
             VStack(spacing: 2) {
                 HStack(spacing: 12) {
-                    TabSwitcherButton(count: tabCount, action: onShowTabs)
-                        .contextMenu { splitMenu }
+                    TabSwitcherButton(count: tabCount, isHolding: $isHoldingTabs, menu: tabsMenu, action: onShowTabs)
 
                     #if DEBUG
                     if AppSettings.shared.showDebugStats {
@@ -74,8 +74,8 @@ struct BottomBar: View {
         // No `.contentShape(.rect)` here: it would limit touches to the bar's
         // own rectangle, and the history list floats above it.
         .coordinateSpace(name: "browserToolbar")
-        // Off while the history list is open, so the swipe can't compete with
-        // (or cancel) the touches that pick an entry from it.
+        // Off while a held button's list is open, so the swipe can't compete
+        // with (or cancel) the touches that pick an entry from it.
         .simultaneousGesture(
             DragGesture(minimumDistance: 20, coordinateSpace: .named("browserToolbar"))
                 .onEnded { value in
@@ -87,21 +87,8 @@ struct BottomBar: View {
                           -value.translation.height > abs(value.translation.width) else { return }
                     onShowTabs()
                 },
-            including: showHistory ? .subviews : .all
+            including: showHistory || isHoldingTabs ? .subviews : .all
         )
-    }
-
-    @ViewBuilder
-    private var splitMenu: some View {
-        if splitActions.isSplit {
-            Button("Swap Pages", systemImage: "arrow.up.arrow.down", action: splitActions.onSwap)
-            Button("End Split", systemImage: "rectangle", action: splitActions.onEnd)
-        } else if !tab.isBlank {
-            if let name = splitActions.candidateName {
-                Button("Split with \(name)", systemImage: "rectangle.split.1x2", action: splitActions.onSplitWithCandidate)
-            }
-            Button("New Tab in Split", systemImage: "plus.rectangle", action: splitActions.onNewTabInSplit)
-        }
     }
 
     /// Follows the debug settings switch. Release builds have no switch, so a
@@ -174,17 +161,6 @@ struct BottomBar: View {
             .accessibilityLabel(tab.isLoading ? "Stop" : "Reload")
         }
     }
-}
-
-/// The split screen choices for the current tab.
-struct SplitActions {
-    let isSplit: Bool
-    /// The last used tab that could share the screen.
-    let candidateName: String?
-    let onSplitWithCandidate: () -> Void
-    let onNewTabInSplit: () -> Void
-    let onSwap: () -> Void
-    let onEnd: () -> Void
 }
 
 /// Copies the page address to the clipboard, with a brief checkmark.
@@ -265,25 +241,86 @@ struct NewTabButton: View {
     }
 }
 
-/// Bottom-left button: a rounded square showing how many tabs are open.
+/// Bottom-left button: a rounded square showing how many tabs are open. Tap it
+/// for the tab switcher, hold it for a menu.
 struct TabSwitcherButton: View {
     let count: Int
+    /// True while the finger that opened the menu is still down. The bar turns
+    /// its own swipe off meanwhile.
+    @Binding var isHolding: Bool
+    let menu: () -> [HoldMenuItem]
     let action: () -> Void
 
+    @State private var isPressed = false
+    @State private var holdTask: Task<Void, Never>?
+    @State private var frame = CGRect.zero
+
     var body: some View {
-        Button {
+        Text("\(count)")
+            .font(.subheadline.weight(.bold))
+            .monospacedDigit()
+            .contentTransition(.numericText())
+            .frame(width: 44, height: 44)
+            .background(.thinMaterial, in: .rect(cornerRadius: 14, style: .continuous))
+            .scaleEffect(isPressed ? 0.94 : 1)
+            .animation(.spring(duration: 0.2), value: isPressed)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+            // Raw touches, like the back button's: a SwiftUI button takes a
+            // hold for a slow tap.
+            .overlay {
+                TouchSurface(onBegan: touchBegan, onMoved: touchMoved, onEnded: touchEnded, onCancelled: endTouch)
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Tabs, \(count) open")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, action)
+            .accessibilityActions {
+                ForEach(Array(menu().enumerated()), id: \.offset) { _, item in
+                    Button(item.title, action: item.action)
+                }
+            }
+    }
+
+    private func touchBegan(_ point: CGPoint) {
+        isPressed = true
+        holdTask?.cancel()
+        holdTask = Task {
+            try? await Task.sleep(for: .seconds(HoldMenu.holdDuration))
+            guard !Task.isCancelled else { return }
+            let items = menu()
+            guard !items.isEmpty else { return }
+            isHolding = true
+            HoldMenu.shared.open(items, from: frame)
+        }
+    }
+
+    private func touchMoved(_ point: CGPoint) {
+        if isHolding {
+            HoldMenu.shared.moved(to: onScreen(point))
+        } else if isPressed, !CGRect(x: 0, y: 0, width: 44, height: 44).insetBy(dx: -10, dy: -10).contains(point) {
+            // Off the button: a swipe up the bar, or a change of mind.
+            endTouch()
+        }
+    }
+
+    private func touchEnded(_ point: CGPoint) {
+        if isHolding {
+            HoldMenu.shared.released(at: onScreen(point))
+        } else if isPressed {
             UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.5)
             action()
-        } label: {
-            Text("\(count)")
-                .font(.subheadline.weight(.bold))
-                .monospacedDigit()
-                .contentTransition(.numericText())
-                .frame(width: 44, height: 44)
-                .background(.thinMaterial, in: .rect(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(PressableButtonStyle())
-        .accessibilityLabel("Tabs, \(count) open")
+        endTouch()
+    }
+
+    private func endTouch() {
+        holdTask?.cancel()
+        isPressed = false
+        isHolding = false
+    }
+
+    private func onScreen(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: frame.minX + point.x, y: frame.minY + point.y)
     }
 }
 

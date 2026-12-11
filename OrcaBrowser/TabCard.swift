@@ -28,9 +28,12 @@ struct TabCard: View, Equatable {
     let split: CardSplit?
     /// The tab could share the screen with the current one.
     let canSplit: Bool
+    /// The tab could float over the current one.
+    let canFloat: Bool
     let onSelect: () -> Void
     let onClose: () -> Void
     let onSplit: () -> Void
+    let onFloat: () -> Void
     let onEndSplit: () -> Void
 
     /// The two pages of a split, as a card shows them.
@@ -69,7 +72,7 @@ struct TabCard: View, Equatable {
             && a.screenSize == b.screenSize && a.safeBottomInset == b.safeBottomInset
             && a.faviconInset == b.faviconInset && a.contentTop == b.contentTop
             && a.focus == b.focus && a.showsLivePage == b.showsLivePage
-            && a.split == b.split && a.canSplit == b.canSplit
+            && a.split == b.split && a.canSplit == b.canSplit && a.canFloat == b.canFloat
     }
 
     var body: some View {
@@ -85,16 +88,8 @@ struct TabCard: View, Equatable {
             .opacity(1 - min(abs(dragOffset) / 400, 0.7))
             .scaleEffect(1 - min(abs(dragOffset) / 1500, 0.15))
             .contentShape(.rect)
-            .contentShape(.contextMenuPreview, .rect(cornerRadius: cornerRadius, style: .continuous))
-            .onTapGesture(perform: onSelect)
-            .contextMenu {
-                if split != nil {
-                    Button("End Split", systemImage: "rectangle", action: onEndSplit)
-                } else if canSplit {
-                    Button("Open in Split", systemImage: "rectangle.split.1x2", action: onSplit)
-                }
-                Button(split == nil ? "Close Tab" : "Close Both Tabs", systemImage: "xmark", role: .destructive, action: onClose)
-            }
+            .onTapGesture { if !HoldMenu.shared.ownsTouch { onSelect() } }
+            .holdMenu(anchorsToTouch: true) { menuItems }
             // simultaneousGesture lets the deck keep paging sideways while
             // we also watch for upward drags on the card.
             .simultaneousGesture(swipeToClose)
@@ -102,6 +97,18 @@ struct TabCard: View, Equatable {
             .accessibilityLabel((tab.isIncognito ? "Incognito, " : "") + (split == nil ? "" : "Split, ") + cardTitle)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction(named: "Close tab", onClose)
+    }
+
+    private var menuItems: [HoldMenuItem] {
+        var items: [HoldMenuItem] = []
+        if split != nil {
+            items.append(HoldMenuItem(title: "End Split", icon: "rectangle", action: onEndSplit))
+        } else {
+            if canSplit { items.append(HoldMenuItem(title: "Open in Split", icon: "rectangle.split.1x2", action: onSplit)) }
+            if canFloat { items.append(HoldMenuItem(title: "Open Floating", icon: "pip", action: onFloat)) }
+        }
+        items.append(HoldMenuItem(title: split == nil ? "Close Tab" : "Close Both Tabs", icon: "xmark", isDestructive: true, action: onClose))
+        return items
     }
 
     // MARK: - Pieces
@@ -362,6 +369,7 @@ struct TabCard: View, Equatable {
     private var swipeToClose: some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { value in
+                guard !HoldMenu.shared.ownsTouch else { return }
                 if isVerticalDrag == nil {
                     isVerticalDrag = abs(value.translation.height) > abs(value.translation.width)
                 }
@@ -375,7 +383,7 @@ struct TabCard: View, Equatable {
 
                 // "Predicted" includes momentum, so a quick flick also counts.
                 let flick = value.predictedEndTranslation.height
-                if dragOffset < -closeDistance || flick < -400 {
+                if !HoldMenu.shared.ownsTouch, dragOffset < -closeDistance || flick < -400 {
                     UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.5)
                     withAnimation(.easeOut(duration: 0.12)) {
                         dragOffset = -700

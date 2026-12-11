@@ -25,6 +25,7 @@ final class IncognitoWindow {
     var tabs: [Tab] = []
     var selectedTabID: Tab.ID
     var splits: [TabSplit] = []
+    var float: TabFloat?
     private(set) var session: PrivateSession
 
     /// The clipboard's change count when the window was last entered; nil
@@ -48,6 +49,7 @@ final class IncognitoWindow {
         for tab in tabs { tab.teardown() }
         tabs = []
         splits = []
+        float = nil
         session.wipe()
     }
 
