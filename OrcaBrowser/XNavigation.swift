@@ -72,7 +72,25 @@ enum XNavigation {
         if let failed, ["http", "https"].contains(failed.scheme?.lowercased() ?? "") {
             return webURL(forPromotedLink: failed) ?? failed
         }
-        guard let requested, ["http", "https"].contains(requested.scheme?.lowercased() ?? "") else { return nil }
-        return requested
+        // An app redirect while opening X retries the X page. Other failed
+        // addresses (blob:, data:) retry themselves.
+        if let requested, failed == nil || isWebURL(requested),
+           ["http", "https"].contains(requested.scheme?.lowercased() ?? "") {
+            return requested
+        }
+        return failed
+    }
+
+    private static let trackingParameters: Set<String> = ["ct", "s", "t", "ref_src", "ref_url", "src"]
+
+    /// Identifies a destination for the handoff loop guard: X adds tracking
+    /// parameters, so they're ignored, but a different search is a different page.
+    static func destinationKey(_ url: URL) -> String {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let kept = items
+            .filter { !trackingParameters.contains($0.name.lowercased()) && !$0.name.lowercased().hasPrefix("utm_") }
+            .map { "\($0.name)=\($0.value ?? "")" }
+            .sorted()
+        return url.path() + "?" + kept.joined(separator: "&")
     }
 }

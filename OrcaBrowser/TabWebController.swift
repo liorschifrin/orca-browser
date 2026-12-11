@@ -256,7 +256,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     private func recoverXNavigation(to url: URL) {
         // By path: X adds tracking parameters, so the same page can come back
         // with a different address.
-        guard recoveredXURL?.path() != url.path() else {
+        guard recoveredXURL.map(XNavigation.destinationKey) != XNavigation.destinationKey(url) else {
             tab?.pageDidFail(NSError(domain: NSURLErrorDomain, code: NSURLErrorUnsupportedURL,
                 userInfo: [NSURLErrorFailingURLErrorKey: url]), beforeCommit: true)
             return
@@ -274,10 +274,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     /// Tells the page script about a setting change, and drops the Safari
     /// identifier straight away when the setting is turned off.
     func setKeepsXInBrowser(_ enabled: Bool) {
-        if !enabled {
-            userAgentRequest += 1
-            webView.customUserAgent = nil
-        }
+        // A pending read for the current page still finishes its load; it
+        // checks the setting again before using the Safari identifier.
+        if !enabled { webView.customUserAgent = nil }
         webView.evaluateJavaScript(XAppPrompt.setScript(enabled: enabled))
     }
 
@@ -305,7 +304,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         // A page that hands off to Safari again after it arrived only gets
         // reloaded once; another page arriving allows a new attempt.
-        if webView.url?.path() != recoveredXURL?.path() { recoveredXURL = nil }
+        if webView.url.map(XNavigation.destinationKey) != recoveredXURL.map(XNavigation.destinationKey) { recoveredXURL = nil }
         tab?.pageDidCommit()
         // The tap led here; what this page does next is up to the page.
         lastLinkTap = nil
