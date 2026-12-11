@@ -50,7 +50,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         configuration.userContentController.addUserScript(
             RedditPrompt.userScript(enabled: AppSettings.shared.blockRedditPrompt)
         )
-        configuration.userContentController.addUserScript(XAppPrompt.userScript)
+        configuration.userContentController.addUserScript(XAppPrompt.userScript(enabled: AppSettings.shared.keepsXInBrowser))
 
         webView = PageWebView(frame: .zero, configuration: configuration)
         super.init()
@@ -166,7 +166,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     /// inside YouTube are caught by the page script.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let isMainFrame = action.targetFrame?.isMainFrame ?? true
-        if isMainFrame, let url = action.request.url,
+        if AppSettings.shared.keepsXInBrowser, isMainFrame, let url = action.request.url,
            action.request.httpMethod?.uppercased() ?? "GET" == "GET",
            let webURL = XNavigation.webURL(forSafariURL: url) ?? XNavigation.webURL(forPromotedLink: url) {
             decisionHandler(.cancel)
@@ -222,7 +222,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     private func prepareUserAgent(for url: URL, completion: @escaping (Bool) -> Void) {
         userAgentRequest += 1
         let request = userAgentRequest
-        guard XNavigation.isWebURL(url) else {
+        guard AppSettings.shared.keepsXInBrowser, XNavigation.isWebURL(url) else {
             webView.customUserAgent = nil
             completion(true)
             return
@@ -296,6 +296,8 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             ),
             in: nil, in: InstagramLimits.world
         )
+        // The X setting may also have changed since this web view was made.
+        webView.evaluateJavaScript(XAppPrompt.setScript(enabled: AppSettings.shared.keepsXInBrowser))
         // Hidden banners often leave the page unable to scroll.
         if ContentBlocker.shared.hidesBanners(on: webView.url, privateRules: tab?.privateRules) {
             webView.evaluateJavaScript(CookieBanners.unlockScrollScript)
@@ -304,7 +306,8 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
 
     /// Failure before anything arrived (offline, bad host, ...).
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if let failed = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+        if AppSettings.shared.keepsXInBrowser,
+           let failed = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL,
            let url = XNavigation.webURL(forSafariURL: failed) {
             recoverXNavigation(to: url)
             return
@@ -348,7 +351,8 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         // what the user just tapped, so it can't leave nor ask.
         guard let tab, !webView.isHidden, webView.window != nil, InteractionBudget.shared.isForeground else { return }
         // `webView.url` is already the new address while X is still loading.
-        if XNavigation.blocksAppLink(url, onPage: webView.backForwardList.currentItem?.url)
+        if AppSettings.shared.keepsXInBrowser,
+           XNavigation.blocksAppLink(url, onPage: webView.backForwardList.currentItem?.url)
             || XNavigation.blocksAppLink(url, onPage: webView.url) { return }
         if isFromPage, let lastLinkTap, Date.now.timeIntervalSince(lastLinkTap) < Self.tapLifetime {
             self.lastLinkTap = nil
@@ -408,7 +412,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             lastLinkTap = isFromPage ? .now : nil
             // Loading the request here would lose which frame asked.
             if let url = action.request.url {
-                if let webURL = XNavigation.webURL(forSafariURL: url) {
+                if AppSettings.shared.keepsXInBrowser, let webURL = XNavigation.webURL(forSafariURL: url) {
                     recoverXNavigation(to: webURL)
                     return nil
                 }

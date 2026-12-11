@@ -76,6 +76,11 @@ struct SettingsView: View {
                     Text("Removes the \"Get the best of Reddit in the app\" pop-up that blocks the page on reddit.com.")
                 }
                 Section {
+                    Toggle("Keep X in Orca", isOn: $settings.keepsXInBrowser)
+                } footer: {
+                    Text("Stops x.com from sending you to the X app or Safari, and closes its \"Get the full app experience\" pop-up. To do this, Orca tells X it's Safari. Turn off to let X links open the X app.")
+                }
+                Section {
                     Toggle("Allow page dialogs", isOn: $settings.allowsPageDialogs)
                 } footer: {
                     Text("Alerts, confirmations and prompts that pages show. When off, pages carry on as if you'd tapped Cancel. You can also switch them off for one site from its site menu.")

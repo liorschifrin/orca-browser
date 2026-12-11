@@ -8,6 +8,7 @@ enum XAppPrompt {
     (() => {
       if (!["x.com", "www.x.com", "twitter.com", "www.twitter.com"].includes(location.hostname)) return;
       const dismiss = () => {
+        if (window.__keepXInBrowser === false) return;
         for (const dialog of document.querySelectorAll('[role="dialog"]:not([data-state="closed"])')) {
           if (!dialog.querySelector('a[href*="launch_app_store"]')) continue;
           if (dialog.querySelector('article, [role="article"]')) continue;
@@ -32,7 +33,13 @@ enum XAppPrompt {
     })();
     """
 
-    static var userScript: WKUserScript {
-        WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+    /// The user script for a new web view. It starts with the current setting,
+    /// which `setScript` updates in a page that's already open.
+    static func userScript(enabled: Bool) -> WKUserScript {
+        WKUserScript(source: setScript(enabled: enabled) + source, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+    }
+
+    static func setScript(enabled: Bool) -> String {
+        "window.__keepXInBrowser = \(enabled);"
     }
 }

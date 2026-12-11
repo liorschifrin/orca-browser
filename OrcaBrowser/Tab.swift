@@ -484,7 +484,9 @@ final class Tab: Identifiable {
     /// Starts navigation, retaining submitted search state or reconciling a later Google query.
     func load(_ url: URL, input: String? = nil, providerID: String? = nil) {
         guard !isClosed else { return }
-        let url = XNavigation.webURL(forSafariURL: url) ?? XNavigation.webURL(forPromotedLink: url) ?? url
+        let url = AppSettings.shared.keepsXInBrowser
+            ? XNavigation.webURL(forSafariURL: url) ?? XNavigation.webURL(forPromotedLink: url) ?? url
+            : url
         pageWillNavigate(to: url)
         if let input {
             searchProviderID = providerID
