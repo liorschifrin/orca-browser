@@ -121,34 +121,6 @@ struct TabSplitTests {
         #expect(store.visibleSplit == nil)
     }
 
-    @Test func aClosedSplitComesBackWithOneUndoAndIsSaved() async throws {
-        let store = BrowserStore()
-        await store.restoreSession()
-        store.open("https://example.com/split-top")
-        let top = try #require(store.selectedTab)
-        store.open("https://example.com/split-bottom")
-        let bottom = try #require(store.selectedTab)
-        store.open("https://example.com/split-other")
-        store.select(top)
-        store.openSplit(with: bottom)
-        defer {
-            store.save()
-            for tab in store.tabs { tab.teardown() }
-            for id in [top.id, bottom.id] {
-                if let left = store.archivedTabs.first(where: { $0.id == id }) { try? store.deleteArchived(left) }
-            }
-        }
-
-        store.closeCard(of: bottom)
-        #expect(!store.tabs.contains { $0.id == top.id || $0.id == bottom.id })
-        await store.undoCloseAndWait()
-        #expect(store.split(of: top.id) == TabSplit(top: top.id, bottom: bottom.id))
-        #expect(store.recentlyClosed.isEmpty)
-        store.save()
-        let saved = await TabPersistence.loadStartup()
-        #expect(saved.splits.contains(TabSplit(top: top.id, bottom: bottom.id)))
-    }
-
     /// An open menu can still offer a tab that has closed since.
     @Test func aClosedTabCantJoin() {
         let (a, b) = (page(), page())
@@ -158,6 +130,50 @@ struct TabSplitTests {
         store.openSplit(with: a)
         #expect(store.selectedTab?.id == b.id)
         #expect(store.visibleSplit == nil)
+    }
+
+    /// Being left is what pauses its videos and cancels its dialog.
+    @Test func openingAPageLeavesTheOtherHalfOfTheSplit() {
+        let (a, b) = (page(), page())
+        let store = store(with: [a, b])
+        defer { for tab in store.tabs { tab.teardown() } }
+        store.openSplit(with: a)
+        b.lastViewed = .distantPast
+        store.open("about:blank#new")
+        #expect(store.tabs.count == 3)
+        #expect(b.lastViewed > .distantPast)
+
+        store.select(a)
+        b.lastViewed = .distantPast
+        store.adoptPreview(page(), inBackground: false)
+        #expect(b.lastViewed > .distantPast)
+    }
+
+    @Test func theOtherPagesHiddenPreviewGoesFirst() throws {
+        let (a, b) = (page(), page())
+        let store = store(with: [a, b])
+        defer { for tab in store.tabs { tab.teardown() } }
+        let link = URL(string: "about:blank")!
+        store.openSplit(with: a)
+        a.openPeek(link)
+        b.openPeek(link)
+        let hidden = try #require(b.peek?.tab)
+        let showing = try #require(a.peek?.tab)
+        hidden.load(link)
+        #expect(hidden.isLoaded)
+        store.enforceMemoryPolicy()
+        #expect(hidden.isLoaded, "There's room for it until this page has one too")
+
+        showing.load(link)
+        store.enforceMemoryPolicy()
+        #expect(a.isLoaded && b.isLoaded && showing.isLoaded)
+        #expect(!hidden.isLoaded)
+
+        hidden.load(link)
+        #expect(hidden.isLoaded)
+        store.unloadBackgroundTabs()
+        #expect(a.isLoaded && b.isLoaded && showing.isLoaded)
+        #expect(!hidden.isLoaded)
     }
 
     // MARK: Layout

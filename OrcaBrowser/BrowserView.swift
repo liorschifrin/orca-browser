@@ -53,6 +53,9 @@ struct BrowserView: View {
     @State private var switcherNeedsReload = false
     /// What's typed into a page's text prompt.
     @State private var dialogText = ""
+    @State private var shownDialog: ShownDialog?
+    /// The last one is still going away. One asked for now would never show.
+    @State private var isDialogClosing = false
     @State private var siteMenu: SiteMenuTarget?
     /// Face ID is being asked for, so the incognito toggle ignores more taps.
     @State private var isUnlockingIncognito = false
@@ -166,7 +169,8 @@ struct BrowserView: View {
                 initialText: searchInitialText,
                 selectInitialText: editingURL == nil,
                 initialProviderID: searchInitialProviderID,
-                showsIncognitoToggle: editingURL == nil,
+                // Both pages of a split are private, or neither is.
+                showsIncognitoToggle: editingURL == nil && !searchOpensInSplit,
                 isInIncognitoWindow: store.space == .incognito,
                 isIncognito: $searchIsIncognito,
                 onAppend: {
@@ -407,18 +411,20 @@ struct BrowserView: View {
         .alert(
             dialogTitle,
             isPresented: Binding(
-                get: { dialogTab?.dialog != nil },
-                set: { if !$0 { dialogTab?.answerDialog(.cancel) } }
+                get: { shownDialog != nil },
+                set: {
+                    guard !$0 else { return }
+                    shownDialog?.answer(.cancel)
+                    dismissShownDialog()
+                }
             ),
-            presenting: dialogTab?.dialog
-        ) { dialog in
-            dialogButtons(dialog)
-        } message: { dialog in
-            Text(dialog.message)
+            presenting: shownDialog
+        ) { shown in
+            dialogButtons(shown)
+        } message: { shown in
+            Text(shown.dialog.message)
         }
-        .onChange(of: dialogTab?.dialog?.id) {
-            if case .prompt(let defaultText) = dialogTab?.dialog?.kind { dialogText = defaultText }
-        }
+        .onChange(of: [dialogTab?.dialog?.id, shownDialog?.dialog.id, shownDialog?.tab.dialog?.id]) { updateShownDialog() }
         .sheet(isPresented: $isShowingSettings) {
             SettingsView(settings: settings, onDone: { isShowingSettings = false })
         }
@@ -556,6 +562,8 @@ struct BrowserView: View {
         if !isDraggingDivider {
             isDraggingDivider = true
             dragStartTopHeight = splitLayout(split, in: area).topHeight
+            // Dragging uses all the room there is, so the keyboard makes way.
+            if keyboardFrame != nil { store.selectedTab?.webView?.endEditing(true) }
         }
         let before = draggedTopHeight.map { SplitLayout.release(topHeight: $0, in: area.height) }
         let top = dragStartTopHeight + value.translation.height
@@ -580,6 +588,13 @@ struct BrowserView: View {
         case .closeTop: endSplit(keeping: split.bottom, draggingTo: 0)
         case .closeBottom: endSplit(keeping: split.top, draggingTo: area.height)
         }
+    }
+
+    /// Does nothing after a drag that ended as it should.
+    private func dividerCancelled() {
+        guard isDraggingDivider else { return }
+        isDraggingDivider = false
+        withAnimation(.spring(duration: 0.25, bounce: 0)) { draggedTopHeight = nil }
     }
 
     /// Slides the divider off the side that's closing, then shows one page.
@@ -653,7 +668,8 @@ struct BrowserView: View {
             isDragging: isDraggingDivider,
             menuItems: { splitMenu },
             onDrag: { dividerDragged($0, in: area) },
-            onDragEnd: { dividerReleased($0, in: area) }
+            onDragEnd: { dividerReleased($0, in: area) },
+            onDragCancel: dividerCancelled
         )
         .frame(width: area.width, height: SplitLayout.dividerHeight)
         .position(x: area.width / 2 + offset, y: layout.dividerCenter)
@@ -909,35 +925,70 @@ struct BrowserView: View {
         return tab
     }
 
+    /// The dialog on screen and the page that asked. With two pages showing,
+    /// the other one can ask meanwhile; it waits its turn, and an answer only
+    /// ever goes to the page it was meant for.
+    private struct ShownDialog {
+        let tab: Tab
+        let dialog: PageDialog
+
+        var isWaiting: Bool { tab.dialog?.id == dialog.id }
+
+        func answer(_ response: PageDialog.Response) {
+            if isWaiting { tab.answerDialog(response) }
+        }
+    }
+
+    private func updateShownDialog() {
+        if let shownDialog {
+            if !shownDialog.isWaiting { dismissShownDialog() }
+        } else if !isDialogClosing, let tab = dialogTab, let dialog = tab.dialog {
+            if case .prompt(let defaultText) = dialog.kind { dialogText = defaultText }
+            shownDialog = ShownDialog(tab: tab, dialog: dialog)
+        }
+    }
+
+    private func dismissShownDialog() {
+        guard shownDialog != nil else { return }
+        shownDialog = nil
+        isDialogClosing = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            isDialogClosing = false
+            updateShownDialog()
+        }
+    }
+
     private var dialogTitle: String {
-        guard let dialog = dialogTab?.dialog else { return "" }
+        guard let dialog = shownDialog?.dialog else { return "" }
         return dialog.site.map { "\($0) says" } ?? "This page says"
     }
 
     @ViewBuilder
-    private func dialogButtons(_ dialog: PageDialog) -> some View {
+    private func dialogButtons(_ shown: ShownDialog) -> some View {
+        let dialog = shown.dialog
         switch dialog.kind {
         case .alert:
-            Button("OK") { dialogTab?.answerDialog(.ok(text: nil)) }
+            Button("OK") { shown.answer(.ok(text: nil)) }
         case .confirm:
-            Button("Cancel", role: .cancel) { dialogTab?.answerDialog(.cancel) }
-            Button("OK") { dialogTab?.answerDialog(.ok(text: nil)) }
+            Button("Cancel", role: .cancel) { shown.answer(.cancel) }
+            Button("OK") { shown.answer(.ok(text: nil)) }
         case .prompt:
             TextField("", text: $dialogText)
-            Button("Cancel", role: .cancel) { dialogTab?.answerDialog(.cancel) }
-            Button("OK") { dialogTab?.answerDialog(.ok(text: dialogText)) }
+            Button("Cancel", role: .cancel) { shown.answer(.cancel) }
+            Button("OK") { shown.answer(.ok(text: dialogText)) }
         case .openApp:
-            Button("Cancel", role: .cancel) { dialogTab?.answerDialog(.cancel) }
-            Button("Open") { dialogTab?.answerDialog(.ok(text: nil)) }
+            Button("Cancel", role: .cancel) { shown.answer(.cancel) }
+            Button("Open") { shown.answer(.ok(text: nil)) }
         }
         if dialog.isFromPage, let site = dialog.site {
             Button("Block Dialogs from This Site", role: .destructive) {
-                if let rules = dialogTab?.privateRules {
+                if let rules = shown.tab.privateRules {
                     rules.setAllowsDialogs(false, on: site)
                 } else {
                     PageDialogPermissions.shared.setAllowed(false, on: site)
                 }
-                dialogTab?.answerDialog(.cancel)
+                shown.answer(.cancel)
             }
         }
     }
@@ -962,7 +1013,6 @@ struct BrowserView: View {
 
     private func closeSearch() {
         replaceGoogleSearchOnSubmit = false
-        searchOpensInSplit = false
         withAnimation(.easeOut(duration: 0.2)) { isSearching = false }
     }
 

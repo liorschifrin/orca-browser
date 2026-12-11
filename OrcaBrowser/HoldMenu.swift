@@ -129,8 +129,10 @@ struct HoldMenuOverlay: View {
                     // Takes every touch while open: slide or tap to pick, and
                     // anywhere else closes the list.
                     Color.black.opacity(0.12)
-                        .ignoresSafeArea()
+                        // Before it's extended, or the address bar, low on the
+                        // screen, would still get touches.
                         .contentShape(.rect)
+                        .ignoresSafeArea()
                         .gesture(
                             DragGesture(minimumDistance: 0, coordinateSpace: .global)
                                 .onChanged { menu.moved(to: $0.location) }

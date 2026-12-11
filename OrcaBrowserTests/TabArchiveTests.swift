@@ -183,6 +183,59 @@ struct TabArchiveTests {
         #expect(!saved.archived.contains { $0.id == tab.id })
     }
 
+    @Test func aClosedSplitComesBackWithOneUndoAndIsSaved() async throws {
+        let store = BrowserStore()
+        await store.restoreSession()
+        store.open("https://example.com/split-top")
+        let top = try #require(store.selectedTab)
+        store.open("https://example.com/split-bottom")
+        let bottom = try #require(store.selectedTab)
+        store.open("https://example.com/split-other")
+        store.select(top)
+        store.openSplit(with: bottom)
+        defer {
+            store.save()
+            for tab in store.tabs { tab.teardown() }
+            for id in [top.id, bottom.id] {
+                if let left = store.archivedTabs.first(where: { $0.id == id }) { try? store.deleteArchived(left) }
+            }
+        }
+
+        store.closeCard(of: bottom)
+        #expect(!store.tabs.contains { $0.id == top.id || $0.id == bottom.id })
+        await store.undoCloseAndWait()
+        #expect(store.split(of: top.id) == TabSplit(top: top.id, bottom: bottom.id))
+        #expect(store.recentlyClosed.isEmpty)
+        store.save()
+        let saved = await TabPersistence.loadStartup()
+        #expect(saved.splits.contains(TabSplit(top: top.id, bottom: bottom.id)))
+    }
+
+    @Test func pagesPutTogetherWhileRestoringStayTogether() async throws {
+        let first = BrowserStore()
+        await first.restoreSession()
+        first.open("https://example.com/saved-top")
+        let top = try #require(first.selectedTab)
+        first.open("https://example.com/saved-bottom")
+        let bottom = try #require(first.selectedTab)
+        first.pairWithCurrent(top)
+        first.save()
+        for tab in first.tabs { tab.teardown() }
+
+        let store = BrowserStore()
+        store.open("https://example.com/early-top")
+        let earlyTop = try #require(store.selectedTab)
+        store.open("https://example.com/early-bottom")
+        let earlyBottom = try #require(store.selectedTab)
+        store.pairWithCurrent(earlyTop)
+        defer {
+            for tab in store.tabs { tab.teardown() }
+        }
+        await store.restoreSession()
+        #expect(store.split(of: earlyTop.id)?.contains(earlyBottom.id) == true)
+        #expect(store.split(of: top.id)?.contains(bottom.id) == true)
+    }
+
     @Test func deletingAnArchivedCloseAlsoRemovesUndo() async throws {
         let store = BrowserStore()
         await store.restoreSession()

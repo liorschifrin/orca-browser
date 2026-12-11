@@ -100,6 +100,9 @@ struct SplitDivider: View {
     /// Where the finger is, in the pages' own space.
     let onDrag: (DragGesture.Value) -> Void
     let onDragEnd: (DragGesture.Value) -> Void
+    /// The system took the touch away, so the drag never ends.
+    let onDragCancel: () -> Void
+    @GestureState private var isTouched = false
     @State private var frame = CGRect.zero
 
     var body: some View {
@@ -117,9 +120,12 @@ struct SplitDivider: View {
             .holdMenu(menuItems)
             .highPriorityGesture(
                 DragGesture(minimumDistance: 4, coordinateSpace: .named("splitPages"))
+                    .updating($isTouched) { _, isTouched, _ in isTouched = true }
                     .onChanged(onDrag)
                     .onEnded(onDragEnd)
             )
+            // Later, so a drag that did end has been dealt with.
+            .onChange(of: isTouched) { if !isTouched { DispatchQueue.main.async(execute: onDragCancel) } }
             .accessibilityLabel("Split divider")
     }
 }

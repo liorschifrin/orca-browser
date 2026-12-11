@@ -130,7 +130,10 @@ final class BrowserStore {
             if restored.count.isMultiple(of: 20) { await Task.yield() }
         }
         applyRestoredTabs(restored, selectedID: saved.selectedID, initialID: initialID)
-        normalSplits = saved.splits
+        // Pages put together while the disk was being read stay that way.
+        normalSplits += saved.splits.filter { split in
+            !normalSplits.contains { $0.contains(split.top) || $0.contains(split.bottom) }
+        }
         archivedTabs = saved.archived
         isRestoringSession = false
         // An early background transition must flush the merged session too;
@@ -223,6 +226,10 @@ final class BrowserStore {
         let visibleIDs = Set(visible.map(\.id))
 
         var places = visible.count + (selected.peek?.tab.isLoaded == true ? 1 : 0)
+        // The other page's held link isn't showing: only this one's is.
+        if let hidden = splitPartner?.peek?.tab, hidden.isLoaded {
+            if places >= Self.liveTabLimit { hidden.unload() } else { places += 1 }
+        }
         let others = tabs
             .filter { $0.isLoaded && !$0.isBlank && !visibleIDs.contains($0.id) }
             .sorted { $0.recency > $1.recency }
@@ -244,6 +251,7 @@ final class BrowserStore {
         for tab in allTabs where !visibleIDs.contains(tab.id) {
             tab.unload()
         }
+        splitPartner?.peek?.tab.unload()
         CardThumbnails.shared.removeAll()
         // Saving also lets go of the unloaded tabs' pictures.
         save()
@@ -435,6 +443,8 @@ final class BrowserStore {
             selectedTab?.lastViewed = .now
             selectedTab?.lastOpenedAt = .now
             tabs.append(tab)
+            // The new page takes the whole screen, or this one's half of it.
+            if let partner = splitPartner { leaveScreen(partner) }
             selectedTabID = tab.id
             markUsed(tab)
             enforceMemoryPolicy()
@@ -482,6 +492,8 @@ final class BrowserStore {
         } else {
             selectedTab?.lastViewed = .now
             selectedTab?.lastOpenedAt = .now
+            // The new page takes the whole screen, or this one's half of it.
+            if let partner = splitPartner { leaveScreen(partner) }
             selectedTabID = tab.id
         }
         enforceMemoryPolicy()
@@ -703,10 +715,16 @@ final class BrowserStore {
     /// tab had to take its place (the app is never left without a tab).
     @discardableResult
     func close(_ tab: Tab) -> Bool {
+        guard tabs.contains(where: { $0.id == tab.id }) else { return false }
+        archiveClosed([tab])
+        return remove(tab)
+    }
+
+    /// The rest of closing a tab, once the archive has it.
+    private func remove(_ tab: Tab) -> Bool {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return false }
         let wasSelected = tab.id == selectedTabID
         let partner = split(of: tab.id).flatMap { split in tabs.first { $0.id == split.other(than: tab.id) } }
-        archiveClosed(tab)
 
         tabs.remove(at: index)
         tab.teardown()
@@ -737,23 +755,32 @@ final class BrowserStore {
     /// split with it. Returns the same as `close`.
     @discardableResult
     func closeCard(of tab: Tab) -> Bool {
-        if let split = split(of: tab.id), let partner = tabs.first(where: { $0.id == split.other(than: tab.id) }) {
-            close(partner)
-        }
-        return close(tab)
+        guard let split = split(of: tab.id),
+              let partner = tabs.first(where: { $0.id == split.other(than: tab.id) }) else { return close(tab) }
+        archiveClosed([partner, tab])
+        _ = remove(partner)
+        return remove(tab)
     }
 
-    /// A tab you close is kept in the archive. Blank tabs have nothing to
-    /// keep and incognito tabs are never written to disk.
-    private func archiveClosed(_ tab: Tab) {
-        guard space == .normal, !isRestoringSession, !tab.isBlank, !tab.isIncognito else { return }
-        let entry = TabPersistence.archivedEntry(for: tab, at: .now, reason: .closed)
-        archivedTabs = archivedTabs.filter { $0.id != entry.id } + [entry]
-        TabPersistence.archiveInBackground([tab], among: normalTabs, selectedID: normalSelectedID, splits: normalSplits, list: archivedTabs) { [weak self, revision = tab.snapshotRevision] in
-            self?.archiveFailed(entry, snapshotRevision: revision)
+    /// Tabs you close are kept in the archive. Blank tabs have nothing to
+    /// keep and incognito tabs are never written to disk. Tabs closed together
+    /// are filed together: the archive gets all of them, or none.
+    private func archiveClosed(_ closing: [Tab]) {
+        guard space == .normal, !isRestoringSession else { return }
+        let closing = closing.filter { !$0.isBlank && !$0.isIncognito }
+        guard !closing.isEmpty else { return }
+        let closed = closing.map {
+            (entry: TabPersistence.archivedEntry(for: $0, at: .now, reason: .closed), revision: $0.snapshotRevision)
         }
-        closedPictureRevisions[entry.id] = tab.snapshotRevision
-        closedForUndo(entry.id)
+        let ids = Set(closing.map(\.id))
+        archivedTabs = archivedTabs.filter { !ids.contains($0.id) } + closed.map(\.entry)
+        TabPersistence.archiveInBackground(closing, among: normalTabs, selectedID: normalSelectedID, splits: normalSplits, list: archivedTabs) { [weak self] in
+            for (entry, revision) in closed { self?.archiveFailed(entry, snapshotRevision: revision) }
+        }
+        for (entry, revision) in closed {
+            closedPictureRevisions[entry.id] = revision
+            closedForUndo(entry.id)
+        }
     }
 
     /// The archive couldn't be written, so the tab wasn't really kept:
