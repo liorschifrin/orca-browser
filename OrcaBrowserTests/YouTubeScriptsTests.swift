@@ -11,6 +11,7 @@ struct YouTubeScriptsTests {
         ("PlaybackControl", PlaybackControl.source),
         ("YouTubeHeader", YouTubeHeader.source),
         ("SiteVideoControl", SiteVideoControl.source),
+        ("SiteVideoControl, SoundCloud", SiteVideoControl.detachedAudioSource),
     ])
     func scriptsAreValidJavaScript(name: String, source: String) {
         let context = JSContext()!

@@ -43,6 +43,9 @@ struct SiteVideoReportTests {
         let feed = PlaybackControl.State(siteMessage: ["available": true, "scrubs": true, "muted": true, "loops": false, "needsSound": true])!
         #expect(feed.canScrub && feed.isMuted == true && feed.isLooping == false && feed.needsSound)
         #expect(PlaybackBar.height(for: feed) > PlaybackBar.height(for: plain))
+        #expect(!feed.isAudio)
+        let track = PlaybackControl.State(siteMessage: ["available": true, "scrubs": true, "isAudio": true])!
+        #expect(track.isAudio && track.canScrub && track.isMuted == nil)
     }
 
     @Test func readsTheClock() {

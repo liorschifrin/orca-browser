@@ -23,7 +23,8 @@ A fast, gesture-driven web browser for iPhone, built with SwiftUI and WebKit. In
   - Picture in picture and background play work, even without YouTube premium.
   - Options to hide Shorts and to open them in the normal player.
 - **Reddit** – blocks the "open in app" pop-up that prevents mobile site usage
-- **X and Reddit** – the playback controls below, plus a scrubber, sound and repeat.
+- **X and Reddit** – the playback controls below, plus a scrubber, sound and repeat. In Reddit's feed they follow whichever video is playing.
+- **SoundCloud** – play/pause, back/forward 10 seconds, speed and a scrubber above the bottom bar while you listen.
 - **Other sites with video** – play/pause, back/forward 10 seconds, speed, picture in picture and fullscreen above the bottom bar, once a video plays with sound or you tap it.
 
 

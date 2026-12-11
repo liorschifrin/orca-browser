@@ -15,7 +15,7 @@ final class PlaybackClock {
 /// The line above the playback buttons. Drag anywhere along it: the video
 /// jumps when you let go, and meanwhile a preview follows your finger, with
 /// YouTube's own preview pictures. Elsewhere there are none, but clips are
-/// short, so the video itself follows your finger.
+/// short, so the video itself follows your finger. Sound would only stutter.
 struct PlaybackScrubber: View {
     static let height: CGFloat = 30
     private static let previewHeight: CGFloat = 148
@@ -122,7 +122,7 @@ struct PlaybackScrubber: View {
                 let time = duration * min(max(value.location.x / width, 0), 1)
                 dragTime = time
                 images?.drag(to: time, duration: duration)
-                if tab.playback.isSite, Date.now.timeIntervalSince(lastLiveSeek) > 0.15 {
+                if tab.playback.isSite, !tab.playback.isAudio, Date.now.timeIntervalSince(lastLiveSeek) > 0.15 {
                     lastLiveSeek = .now
                     tab.send(.seekTo(time))
                 }

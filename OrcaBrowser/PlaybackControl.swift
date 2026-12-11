@@ -78,6 +78,8 @@ enum PlaybackControl {
 
         /// The video is on a site other than YouTube (`SiteVideoControl`).
         var isSite = false
+        /// It's a track, with no picture to float or fill the screen.
+        var isAudio = false
         /// The site's videos get a scrubber too.
         var canScrub = true
         /// Nil where there's no button for them.
@@ -118,6 +120,7 @@ enum PlaybackControl {
             isAvailable = available
             isPaused = body["paused"] as? Bool ?? true
             rate = body["rate"] as? Double ?? 1
+            isAudio = body["isAudio"] as? Bool ?? false
             canScrub = body["scrubs"] as? Bool ?? false
             isMuted = body["muted"] as? Bool
             isLooping = body["loops"] as? Bool

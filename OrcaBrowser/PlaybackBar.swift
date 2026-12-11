@@ -48,11 +48,13 @@ struct PlaybackBar: View {
                 tab.send(.togglePlay)
             }
             label("+10", name: "Forward 10 seconds") { tab.send(.seek(seconds: 10)) }
-            symbol("pip.enter", name: "Picture in picture") { tab.send(.pictureInPicture) }
-            Button { tab.send(.fullscreen) } label: {
-                FullscreenIcon().frame(width: 20, height: 20).modifier(PlaybackKey(isOn: false))
+            if !state.isAudio {
+                symbol("pip.enter", name: "Picture in picture") { tab.send(.pictureInPicture) }
+                Button { tab.send(.fullscreen) } label: {
+                    FullscreenIcon().frame(width: 20, height: 20).modifier(PlaybackKey(isOn: false))
+                }
+                .accessibilityLabel("Fullscreen")
             }
-            .accessibilityLabel("Fullscreen")
         }
         .padding(.horizontal, 6)
         .frame(height: Self.buttonsHeight)

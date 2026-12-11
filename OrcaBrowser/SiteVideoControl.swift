@@ -10,15 +10,41 @@ import WebKit
 ///
 /// Pages also play silent clips as decoration, and feeds start muted videos
 /// as you scroll, so a video counts only once it plays with sound or you tap
-/// it. On X and Reddit, the video of a post you've opened counts right away.
-/// Those two also get a scrubber, and buttons for sound and repeat that
-/// carry over to the next video.
+/// it. On X and Reddit, the video of a post you've opened counts right away,
+/// and so does whichever one Reddit's feed is playing. Those two also get a
+/// scrubber, and buttons for sound and repeat that carry over to the next
+/// video.
+///
+/// SoundCloud's tracks count too, with a scrubber but none of the buttons that
+/// need a picture.
 enum SiteVideoControl {
     static let world = WKContentWorld.world(name: "OrcaSiteVideo")
 
     static var userScript: WKUserScript {
         WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world)
     }
+
+    /// SoundCloud plays tracks with an audio element it never puts in the page,
+    /// so nothing outside its own scripts can find it. This runs among them and
+    /// hands over each one that plays, as an event both script worlds see.
+    static var detachedAudioUserScript: WKUserScript {
+        WKUserScript(source: detachedAudioSource, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+    }
+
+    private static let detachedAudioEvent = "orca-audio"
+
+    static let detachedAudioSource = """
+    (() => {
+      if (!/(^|\\.)soundcloud\\.com$/.test(location.hostname)) return;
+      const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        if (this instanceof HTMLAudioElement && !this.isConnected) {
+          window.dispatchEvent(new MouseEvent('\(detachedAudioEvent)', { relatedTarget: this }));
+        }
+        return play.apply(this, arguments);
+      };
+    })();
+    """
 
     static let source = """
     (() => {
@@ -50,6 +76,10 @@ enum SiteVideoControl {
         }
         return found;
       };
+      // SoundCloud's tracks. They're in no page, so always in view.
+      const tracks = new Set();
+      const isTrack = video => tracks.has(video);
+      const isInView = video => isTrack(video) || inView.has(video);
 
       // Videos you're watching, as opposed to decoration.
       const wanted = new WeakSet();
@@ -126,25 +156,26 @@ enum SiteVideoControl {
 
       const findCurrent = () => {
         const candidates = [];
-        for (const video of allVideos()) {
+        for (const video of [...tracks, ...allVideos()]) {
           watch(video);
           const box = video.getBoundingClientRect();
           const isPlaying = !video.paused;
-          if (isPlaying && hasSound(video)) wanted.add(video);
+          if (isPlaying && (isTrack(video) || hasSound(video))) wanted.add(video);
           // The tap may be what paused it.
           if ((isPlaying || video.currentTime > 0) && isTapped(video)) wanted.add(video);
           if (isPost() && inView.has(video)) wanted.add(video);
+          if (isReddit && isPlaying && inView.has(video)) wanted.add(video);
           // With sound on, a feed's next video starts silent but is about to get sound too.
           if (isPlaying && isFeedSite && wantsSound === true && inView.has(video) && canSound(video)) wanted.add(video);
           // In picture in picture, or fullscreen, it may have no place in the page.
-          if ((box.width >= 160 && box.height >= 90) || video === current) {
+          if ((box.width >= 160 && box.height >= 90) || isTrack(video) || video === current) {
             if (wanted.has(video)) candidates.push(video);
           }
         }
         const latest = list => list.reduce((best, video) =>
           !best || (startedAt.get(video) || 0) > (startedAt.get(best) || 0) ? video : best, null);
         const found = latest(candidates.filter(video => !video.paused))
-          || latest(candidates.filter(video => inView.has(video)));
+          || latest(candidates.filter(isInView));
         if (found) { goneSince = null; return found; }
         // Scrolled past. It stays a moment, so the bar doesn't come and go
         // between one video in a feed and the next.
@@ -163,7 +194,8 @@ enum SiteVideoControl {
         }
         const state = { available: !!video, embedId, isSite: true };
         if (video) {
-          Object.assign(state, { paused: video.paused, rate: video.playbackRate, onScreen: inView.has(video) });
+          Object.assign(state, { paused: video.paused, rate: video.playbackRate, onScreen: isInView(video) });
+          if (isTrack(video)) Object.assign(state, { scrubs: true, isAudio: true });
           if (isFeedSite) {
             const given = soundGiven.get(video) || { count: 0, time: -Infinity };
             const needsSound = wantsSound === true && video.muted && !video.paused
@@ -178,7 +210,7 @@ enum SiteVideoControl {
         reportClock();
       };
       const reportClock = () => {
-        if (!isFeedSite || !current) return;
+        if (!current || !(isFeedSite || isTrack(current))) return;
         const duration = isFinite(current.duration) && current.duration > 0 ? current.duration : null;
         const clock = { embedId, clock: current.currentTime, duration };
         const text = JSON.stringify(clock);
@@ -225,6 +257,14 @@ enum SiteVideoControl {
       };
       const onMedia = event => { if (event.target instanceof HTMLVideoElement) start(); };
       for (const type of ['play', 'playing', 'volumechange']) window.addEventListener(type, onMedia, true);
+      window.addEventListener('\(detachedAudioEvent)', event => {
+        const audio = event.relatedTarget;
+        if (!(audio instanceof HTMLAudioElement)) return;
+        // It may use a new one for each track.
+        for (const track of tracks) if (track !== audio && track.paused) tracks.delete(track);
+        tracks.add(audio);
+        start();
+      });
       window.addEventListener('webkitpresentationmodechanged', event => {
         if (!(event.target instanceof HTMLVideoElement)) return;
         window.webkit?.messageHandlers?.\(BackgroundPlayback.pictureInPictureMessageName)
