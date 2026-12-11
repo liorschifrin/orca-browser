@@ -122,7 +122,9 @@ struct TabPicture<Content: View>: View {
     }
 
     var body: some View {
-        content(thumbnail)
+        // A container, because SwiftUI runs no task for an empty view, which is
+        // what the content is until there's a thumbnail.
+        ZStack(alignment: .top) { content(thumbnail) }
             .task(id: LoadKey(revision: tab.snapshotRevision, isInMemory: tab.snapshot != nil, delay: delay)) {
                 do {
                     // First draw uses only the cache or a placeholder. Focused
