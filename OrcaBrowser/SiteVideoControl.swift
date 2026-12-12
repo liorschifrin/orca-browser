@@ -11,7 +11,8 @@ import WebKit
 /// Pages also play silent clips as decoration, and feeds start muted videos
 /// as you scroll, so a video counts only once it plays with sound or you tap
 /// it. On X and Reddit, the video of a post you've opened counts right away,
-/// and so does whichever one Reddit's feed is playing. Those two also get a
+/// and so does whichever one their feeds are playing (but not X's GIFs,
+/// which have no sound). Those two also get a
 /// scrubber, and buttons for sound and repeat that carry over to the next
 /// video.
 ///
@@ -164,7 +165,8 @@ enum SiteVideoControl {
           // The tap may be what paused it.
           if ((isPlaying || video.currentTime > 0) && isTapped(video)) wanted.add(video);
           if (isPost() && inView.has(video)) wanted.add(video);
-          if (isReddit && isPlaying && inView.has(video)) wanted.add(video);
+          // What a feed plays as you scroll, except X's GIFs, which have no sound.
+          if (isFeedSite && isPlaying && inView.has(video) && !(isX && !canSound(video))) wanted.add(video);
           // With sound on, a feed's next video starts silent but is about to get sound too.
           if (isPlaying && isFeedSite && wantsSound === true && inView.has(video) && canSound(video)) wanted.add(video);
           // In picture in picture, or fullscreen, it may have no place in the page.
@@ -217,6 +219,19 @@ enum SiteVideoControl {
         if (text !== lastClock) { lastClock = text; post(clock); }
       };
 
+      // X keeps a sound setting of its own and puts it back on a video when it
+      // hands the video to another player, so change that too, with X's own
+      // button beside the video.
+      const xSoundButton = (video, muted) => {
+        const label = muted ? 'Mute' : 'Unmute';
+        let box = video.parentElement;
+        for (let depth = 0; box && depth < 3; depth += 1, box = box.parentElement) {
+          const button = box.querySelector(`[aria-label="${label}"]`);
+          if (button) return button;
+        }
+        return null;
+      };
+
       const withVideo = action => {
         if (!current) return;
         try { action(current); } catch (e) {}
@@ -232,6 +247,7 @@ enum SiteVideoControl {
         setRate: rate => withVideo(video => { chosenRate = rate; apply(video); }),
         setMuted: muted => withVideo(video => {
           wantsSound = !muted;
+          if (isX && video.muted !== muted) xSoundButton(video, muted)?.click();
           video.muted = muted;
           if (!muted && video.volume === 0) video.volume = 1;
         }),
@@ -271,6 +287,8 @@ enum SiteVideoControl {
           ?.postMessage({ active: allVideos().some(isFloating) });
       }, true);
       window.addEventListener('click', event => {
+        // Not the clicks this script makes itself.
+        if (!event.isTrusted) return;
         tap = { time: performance.now(), x: event.clientX, y: event.clientY };
         addRoots(event.composedPath());
         // A tap often puts the player there; look again once it has.

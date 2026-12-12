@@ -88,7 +88,7 @@ struct SettingsView: View {
                 Section {
                     Toggle("Video controls on other sites", isOn: $settings.showsSiteVideoBar)
                 } footer: {
-                    Text("Shows play, skip, speed, picture in picture and fullscreen above the bottom bar once a video plays with sound or you tap it. X and Reddit also get a scrubber, sound and repeat, and Reddit's appear as soon as a video starts by itself. SoundCloud gets play, skip, speed and a scrubber. YouTube has its own switch below.")
+                    Text("Shows play, skip, speed, picture in picture and fullscreen above the bottom bar once a video plays with sound or you tap it. X and Reddit also get a scrubber, sound and repeat, and they appear as soon as a video starts by itself. SoundCloud gets play, skip, speed and a scrubber. YouTube has its own switch below.")
                 }
                 Section {
                     YouTubeToggles(settings: settings)
