@@ -321,6 +321,9 @@ struct BrowserView: View {
         .onChange(of: settings.blockRedditPrompt) {
             store.applyRedditPromptSetting(settings.blockRedditPrompt)
         }
+        .onChange(of: settings.keepsXInBrowser) {
+            store.applyKeepsXInBrowserSetting(settings.keepsXInBrowser)
+        }
         .onChange(of: settings.blockAds) { ContentBlocker.shared.settingsChanged() }
         .onChange(of: settings.blockTrackers) { ContentBlocker.shared.settingsChanged() }
         .onChange(of: settings.blockCookieBanners) { ContentBlocker.shared.settingsChanged() }
