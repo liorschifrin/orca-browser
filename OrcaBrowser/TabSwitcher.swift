@@ -28,6 +28,9 @@ struct TabSwitcher: View {
     let reloadTrigger: Int
     let onSelect: (Tab) -> Void
     let onClose: (Tab) -> Void
+    /// Opens a tab below the current one.
+    let onSplit: (Tab) -> Void
+    let onEndSplit: (Tab) -> Void
     /// Flips between the normal tabs and the incognito window.
     let onToggleIncognito: () -> Void
     let onCloseIncognito: () -> Void
@@ -108,6 +111,8 @@ struct TabSwitcher: View {
         reloadTrigger: Int,
         onSelect: @escaping (Tab) -> Void,
         onClose: @escaping (Tab) -> Void,
+        onSplit: @escaping (Tab) -> Void,
+        onEndSplit: @escaping (Tab) -> Void,
         onToggleIncognito: @escaping () -> Void,
         onCloseIncognito: @escaping () -> Void,
         onLeaveStart: @escaping () -> Void
@@ -118,11 +123,13 @@ struct TabSwitcher: View {
         self.reloadTrigger = reloadTrigger
         self.onSelect = onSelect
         self.onClose = onClose
+        self.onSplit = onSplit
+        self.onEndSplit = onEndSplit
         self.onToggleIncognito = onToggleIncognito
         self.onCloseIncognito = onCloseIncognito
         self.onLeaveStart = onLeaveStart
 
-        let ordered = store.tabsByRecency
+        let ordered = store.cardTabs
         _tabs = State(initialValue: ordered)
         _currentID = State(initialValue: store.selectedTabID)
         // Focus the previous tab; the current one (last) then sits at +1.
@@ -241,8 +248,12 @@ struct TabSwitcher: View {
                     contentTop: metrics.contentTop,
                     focus: max(0, 1 - abs(relative) * 1.5),
                     showsLivePage: isCurrent && !livePageReleased,
+                    split: cardSplit(of: tab),
+                    canSplit: store.canSplit(with: tab),
                     onSelect: { leave(to: tab) { onSelect(tab) } },
-                    onClose: { closeCard(tab) }
+                    onClose: { closeCard(tab) },
+                    onSplit: { leave(to: tab) { onSplit(tab) } },
+                    onEndSplit: { onEndSplit(tab) }
                 )
                 // Paging changes `position` every frame; only cards whose
                 // inputs actually changed (the ones near focus) redraw.
@@ -275,6 +286,13 @@ struct TabSwitcher: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .contentShape(.rect)
         .simultaneousGesture(pagingGesture(metrics))
+    }
+
+    private func cardSplit(of tab: Tab) -> TabCard.CardSplit? {
+        guard let split = store.split(of: tab.id),
+              let top = store.tabs.first(where: { $0.id == split.top }),
+              let bottom = store.tabs.first(where: { $0.id == split.bottom }) else { return nil }
+        return TabCard.CardSplit(top: top, bottom: bottom, topShare: split.topShare)
     }
 
     /// Indices of the cards to build: those near `position`, plus any the
@@ -344,6 +362,7 @@ struct TabSwitcher: View {
     private func pagingGesture(_ metrics: StackMetrics) -> some Gesture {
         DragGesture(minimumDistance: 8)
             .onChanged { value in
+                guard !HoldMenu.shared.ownsTouch else { return }
                 InteractionBudget.shared.interacted()
                 if isHorizontalDrag == nil {
                     isHorizontalDrag = abs(value.translation.width) > abs(value.translation.height)
@@ -429,7 +448,7 @@ struct TabSwitcher: View {
     /// The store's tabs changed under us: show what it has now.
     private func reload() {
         guard leavingID == nil else { return }
-        let latest = store.tabsByRecency
+        let latest = store.cardTabs
         move(to: CGFloat(max(0, latest.count - 2)), with: .spring(duration: 0.4, bounce: 0)) {
             tabs = latest
             currentID = store.selectedTabID

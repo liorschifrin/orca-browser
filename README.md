@@ -5,6 +5,7 @@ A fast, gesture-driven web browser for iPhone, built with SwiftUI and WebKit. In
 ## Features
 
 - **Arc Search style tab switcher** – tabs laid out as a swipeable deck with live thumbnails, ordered by recency.
+- **Split screen** – two tabs at once, one above the other. Hold a link, a tab card or the tabs button to split; drag the divider to resize, or to an edge to end it. The pair keeps its place in the tab switcher.
 - **Voice search** – swipe up from **+** and hold to dictate, then slide to a destination (Google, YouTube, ChatGPT, Maps, Reddit, Wikipedia and more) and release to search. Fully customizable.
 - **Page-history back button** – tap to go back, hold or drag up to jump backward or forward in the tab's history.
 - **Archive.ph** – on news and blog articles, a button opens the page in archive.ph, which often has a copy without the paywall. Any page can be opened there from the site menu.
@@ -23,6 +24,7 @@ A fast, gesture-driven web browser for iPhone, built with SwiftUI and WebKit. In
   - Picture in picture and background play work, even without YouTube premium.
   - Options to hide Shorts and to open them in the normal player.
 - **Reddit** – blocks the "open in app" pop-up that prevents mobile site usage
+- **X** – links and buttons never jump to the X app, and the app pop-up is dismissed (Keep X in Orca in Settings). Public posts and the replies X makes available can be read without signing in; X may limit the remaining replies.
 - **X and Reddit** – the playback controls below, plus a scrubber, sound and repeat. In Reddit's feed they follow whichever video is playing.
 - **SoundCloud** – play/pause, back/forward 10 seconds, speed and a scrubber above the bottom bar while you listen.
 - **Other sites with video** – play/pause, back/forward 10 seconds, speed, picture in picture and fullscreen above the bottom bar, once a video plays with sound or you tap it.
