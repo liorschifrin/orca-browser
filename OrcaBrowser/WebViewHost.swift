@@ -17,6 +17,10 @@ struct WebViewHost: UIViewRepresentable {
     var keepsVisible = false
     var onPreviewLink: ((URL) -> Void)?
     var onVisible: (() -> Void)?
+    /// A finger came down on the page. Nothing about the touch changes.
+    var onTouch: (() -> Void)?
+    /// The page on screen got a new size, as when a split is resized.
+    var onResize: (() -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -32,6 +36,8 @@ struct WebViewHost: UIViewRepresentable {
         // Hidden views take no touches and cost almost nothing to render.
         webView.isHidden = !(isActive || keepsVisible)
         context.coordinator.onPreviewLink = isActive ? onPreviewLink : nil
+        container.onTouch = isActive ? onTouch : nil
+        container.onResize = isActive ? onResize : nil
         if isActive { onVisible?() }
     }
 
@@ -93,6 +99,16 @@ struct WebViewHost: UIViewRepresentable {
 /// taking it back.
 class WebViewContainer: UIView {
     private weak var given: WKWebView?
+    var onTouch: (() -> Void)? {
+        didSet {
+            guard onTouch != nil, touchObserver == nil else { return }
+            let observer = OutsideTouchCloser.Observer { [weak self] _ in self?.onTouch?() }
+            addGestureRecognizer(observer)
+            touchObserver = observer
+        }
+    }
+    var onResize: (() -> Void)?
+    private var touchObserver: UIGestureRecognizer?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -121,7 +137,10 @@ class WebViewContainer: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        webView?.frame = bounds
+        guard let webView, webView.frame != bounds else { return }
+        let isResize = webView.frame.size != bounds.size && !webView.frame.isEmpty
+        webView.frame = bounds
+        if isResize { onResize?() }
     }
 
     /// Puts back a web view that another container borrowed from this one.
@@ -318,11 +337,14 @@ enum LinkPress {
 /// One list controls the live peek and its tab card. Adding an action here
 /// automatically gives it space in both places.
 enum PeekAction {
-    case newTab, backgroundTab, copyLink, addToPlay
+    case newTab, split, backgroundTab, copyLink, addToPlay
 
-    /// The actions that apply to the page being peeked.
-    static func available(for url: URL) -> [PeekAction] {
-        var actions: [PeekAction] = [.newTab, .backgroundTab, .copyLink]
+    /// The actions that apply to the page being peeked. A peek that isn't over
+    /// a tab (in History) has nothing to split the screen with.
+    static func available(for url: URL, allowsSplit: Bool = true) -> [PeekAction] {
+        var actions: [PeekAction] = allowsSplit
+            ? [.newTab, .split, .backgroundTab, .copyLink]
+            : [.newTab, .backgroundTab, .copyLink]
         if Tab.isYouTube(url) { actions.append(.addToPlay) }
         return actions
     }
@@ -330,15 +352,17 @@ enum PeekAction {
     var title: String {
         switch self {
         case .newTab: "Open a New Tab"
+        case .split: "Open in Split"
         case .backgroundTab: "Open in Background Tab"
         case .copyLink: "Copy Link"
-        case .addToPlay: AddToPlay.shortcutName
+        case .addToPlay: "Add Video to Play"
         }
     }
 
     var icon: String {
         switch self {
         case .newTab: "plus.square"
+        case .split: "rectangle.split.1x2"
         case .backgroundTab: "plus.square.on.square"
         case .copyLink: "doc.on.doc"
         case .addToPlay: "text.badge.plus"
@@ -448,6 +472,8 @@ struct LinkPreview: View {
     let animateEntrance: Bool
     let onPresented: () -> Void
     let onOpenNewTab: () -> Void
+    /// Nil where the screen can't be split.
+    let onOpenSplit: (() -> Void)?
     let onOpenBackground: () -> Void
     let onOpen: (URL) -> Void
     let onDismiss: () -> Void
@@ -458,6 +484,7 @@ struct LinkPreview: View {
 
     init(url: URL, previewTab: Tab, bottomInset: CGFloat, animateEntrance: Bool,
          onPresented: @escaping () -> Void, onOpenNewTab: @escaping () -> Void,
+         onOpenSplit: (() -> Void)? = nil,
          onOpenBackground: @escaping () -> Void, onOpen: @escaping (URL) -> Void,
          onDismiss: @escaping () -> Void) {
         self.url = url
@@ -466,6 +493,7 @@ struct LinkPreview: View {
         self.animateEntrance = animateEntrance
         self.onPresented = onPresented
         self.onOpenNewTab = onOpenNewTab
+        self.onOpenSplit = onOpenSplit
         self.onOpenBackground = onOpenBackground
         self.onOpen = onOpen
         self.onDismiss = onDismiss
@@ -474,7 +502,7 @@ struct LinkPreview: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let layout = PeekLayout(size: geometry.size, bottomInset: bottomInset, actions: PeekAction.available(for: currentURL))
+            let layout = PeekLayout(size: geometry.size, bottomInset: bottomInset, actions: PeekAction.available(for: currentURL, allowsSplit: onOpenSplit != nil))
             ZStack {
                 Color.black.opacity(isVisible ? 0.35 : 0)
                     .ignoresSafeArea()
@@ -554,24 +582,26 @@ struct LinkPreview: View {
         }
     }
 
-    private func promote(inBackground: Bool) {
+    private func promote(_ open: @escaping () -> Void) {
         close {
             if previewTab.isBlank { previewTab.load(url) }
-            if inBackground { onOpenBackground() }
-            else { onOpenNewTab() }
+            open()
         }
     }
 
     private func handleAction(_ action: PeekAction) {
         switch action {
-        case .newTab: promote(inBackground: false)
-        case .backgroundTab: promote(inBackground: true)
+        case .newTab: promote(onOpenNewTab)
+        case .split: promote(onOpenSplit ?? onOpenNewTab)
+        case .backgroundTab: promote(onOpenBackground)
         case .copyLink:
             ClipboardCache.shared.copy(currentURL)
             close(onDismiss)
         case .addToPlay:
-            AddToPlay.run(with: currentURL)
+            // The peek closes first; the tag picker opens over the page.
+            let url = currentURL
             close(onDismiss)
+            AddToPlay.chooseTags(for: url, isPrivate: previewTab.isIncognito)
         }
     }
 }

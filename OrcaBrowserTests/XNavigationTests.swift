@@ -52,6 +52,27 @@ struct XNavigationTests {
         #expect(!XNavigation.isWebURL(URL(string: address)!))
     }
 
+    @Test(arguments: [
+        "twitter://status?id=123",
+        "twitter://",
+        "x-safari-https://example.com/",
+        "itms-appss://apps.apple.com/us/app/x/id333903271",
+        "itms-apps://itunes.apple.com/app/id333903271?mt=8",
+    ])
+    func xCannotOpenItsApp(address: String) {
+        let url = URL(string: address)!
+        #expect(XNavigation.blocksAppLink(url, onPage: URL(string: "https://x.com/home")!))
+        #expect(!XNavigation.blocksAppLink(url, onPage: URL(string: "https://example.com/")!))
+        #expect(!XNavigation.blocksAppLink(url, onPage: nil))
+    }
+
+    @Test(arguments: [
+        "mailto:hi@example.com", "tel:+15551234567", "itms-appss://apps.apple.com/us/app/other/id123456789",
+    ])
+    func linksPostedOnXStillOpen(address: String) {
+        #expect(!XNavigation.blocksAppLink(URL(string: address)!, onPage: URL(string: "https://x.com/home")!))
+    }
+
     @Test func compatibilityKeepsWebKitDeviceAndEngineDetails() {
         let original = "Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
         let safari = XNavigation.safariUserAgent(from: original)
@@ -91,5 +112,23 @@ struct XNavigationTests {
             userInfo: [NSURLErrorFailingURLErrorKey: destination]), beforeCommit: true)
         #expect(tab.loadError?.failedURL == destination)
         #expect(tab.loadError?.symbol == "wifi.exclamationmark")
+    }
+
+    @MainActor @Test(arguments: ["https://example.com/files", "https://x.com/NASA"])
+    func failedBlobRetriesItselfNotAnEarlierPage(previous: String) {
+        let tab = Tab()
+        defer { tab.teardown() }
+        let blob = URL(string: "blob:https://example.com/1234")!
+        tab.pageWillNavigate(to: URL(string: previous)!)
+        tab.pageDidFail(NSError(domain: NSURLErrorDomain, code: NSURLErrorUnsupportedURL,
+            userInfo: [NSURLErrorFailingURLErrorKey: blob]), beforeCommit: true)
+        #expect(tab.loadError?.failedURL == blob)
+    }
+
+    @Test func handoffGuardIgnoresTrackingButNotSearches() {
+        let key = { XNavigation.destinationKey(URL(string: $0)!) }
+        #expect(key("https://x.com/NASA?ct=rw-null") == key("https://x.com/NASA"))
+        #expect(key("https://x.com/search?q=one") != key("https://x.com/search?q=two"))
+        #expect(key("https://x.com/search?q=one&t=abc&ref_src=tw") == key("https://x.com/search?q=one"))
     }
 }

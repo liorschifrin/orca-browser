@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Swipe up from + or hold the microphone to dictate a search. With OpenAI selected, the recording is sent to OpenAI for transcription when you release.</string>
+	<string>Swipe up from + or hold the microphone to dictate a search or into a text field. With OpenAI selected, your speech is sent to OpenAI for transcription: as you talk with Live, or when you finish with Standard. Incognito tabs always use on-device speech.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID unlocks your incognito tabs when you come back to them.</string>
 	<!-- Lets the app ask whether Google Chrome is installed, for the translate
@@ -35,16 +35,18 @@
 	<string>$(ORCA_BUILD_ID)</string>
 	<key>OrcaBuildNotes</key>
 	<string>$(ORCA_BUILD_NOTES)</string>
-	<!-- Registers orcabrowser:// so Shortcuts can hand control back to the app
-	     after "Add Video to Play" finishes. -->
+	<!-- Registers the bundle ID (lowercased) as a URL scheme, so Shortcuts can
+	     hand control back after the Play shortcuts finish. Each test slot
+	     has its own bundle ID, so it gets its own scheme and Shortcuts returns
+	     to the app that ran it rather than whichever app iOS picks. -->
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.liorschifrin.OrcaBrowser</string>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>orcabrowser</string>
+				<string>$(PRODUCT_BUNDLE_IDENTIFIER:lower)</string>
 			</array>
 		</dict>
 	</array>

@@ -5,6 +5,7 @@ A fast, gesture-driven web browser for iPhone, built with SwiftUI and WebKit. In
 ## Features
 
 - **Arc Search style tab switcher** – tabs laid out as a swipeable deck with live thumbnails, ordered by recency.
+- **Split screen** – two tabs at once, one above the other. Hold a link, a tab card or the tabs button to split; drag the divider to resize, or to an edge to end it. The pair keeps its place in the tab switcher.
 - **Voice search** – swipe up from **+** and hold to dictate, then slide to a destination (Google, YouTube, ChatGPT, Maps, Reddit, Wikipedia and more) and release to search. Fully customizable.
 - **Page-history back button** – tap to go back, hold or drag up to jump backward or forward in the tab's history.
 - **Archive.ph** – on news and blog articles, a button opens the page in archive.ph, which often has a copy without the paywall. Any page can be opened there from the site menu.
@@ -12,8 +13,8 @@ A fast, gesture-driven web browser for iPhone, built with SwiftUI and WebKit. In
 - **Ad, tracker and cookie banner blocking** – native WebKit content rules built from AdGuard filters, with per-site controls and blocked counts in the site menu. Pages locked by a hidden banner are unlocked so they still scroll. Where a consent banner offers a plain reject (Fides, OneTrust, Sourcepoint and a few others), it is rejected for you.
 - **Clipboard History** – built right into the app
 - **Quick search** - One tap to search clipboard contents
+- **Tab archive** – closed tabs and tabs archived for inactivity stay in one searchable archive, with a filter for each kind. Undo a recent close from the tab switcher. Blank and incognito tabs are never archived.
 - **Incognito tabs / window** - private tabs among your normal ones, or a separate window, each with its own throwaway storage.
-- **Auto tab archive**
 
 ### Site specific features
 - **YouTube**
@@ -22,7 +23,7 @@ A fast, gesture-driven web browser for iPhone, built with SwiftUI and WebKit. In
   - Picture in picture and background play work, even without YouTube premium.
   - Options to hide Shorts and to open them in the normal player.
 - **Reddit** – blocks the "open in app" pop-up that prevents mobile site usage
-- **X** – keeps Google results and X's app-promotion links on the website, and dismisses the app pop-up. Public posts and the replies X makes available can be read without signing in; X may limit the remaining replies.
+- **X** – links and buttons never jump to the X app, and the app pop-up is dismissed (Keep X in Orca in Settings). Public posts and the replies X makes available can be read without signing in; X may limit the remaining replies.
 
 
 ## Building

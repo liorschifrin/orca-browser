@@ -24,8 +24,25 @@ struct TabCard: View, Equatable {
     /// True for the most recent tab, whose real page runs in the card (a
     /// video keeps playing) instead of a picture of it.
     let showsLivePage: Bool
+    /// Set when the tab shares the screen with another: the card shows both.
+    let split: CardSplit?
+    /// The tab could share the screen with the current one.
+    let canSplit: Bool
     let onSelect: () -> Void
     let onClose: () -> Void
+    let onSplit: () -> Void
+    let onEndSplit: () -> Void
+
+    /// The two pages of a split, as a card shows them.
+    struct CardSplit: Equatable {
+        let top: Tab
+        let bottom: Tab
+        let topShare: Double
+
+        static func == (a: CardSplit, b: CardSplit) -> Bool {
+            a.top === b.top && a.bottom === b.bottom && a.topShare == b.topShare
+        }
+    }
 
     /// How far the finger has dragged the card upward (zero or negative).
     @State private var dragOffset: CGFloat = 0
@@ -52,6 +69,7 @@ struct TabCard: View, Equatable {
             && a.screenSize == b.screenSize && a.safeBottomInset == b.safeBottomInset
             && a.faviconInset == b.faviconInset && a.contentTop == b.contentTop
             && a.focus == b.focus && a.showsLivePage == b.showsLivePage
+            && a.split == b.split && a.canSplit == b.canSplit
     }
 
     var body: some View {
@@ -67,14 +85,26 @@ struct TabCard: View, Equatable {
             .opacity(1 - min(abs(dragOffset) / 400, 0.7))
             .scaleEffect(1 - min(abs(dragOffset) / 1500, 0.15))
             .contentShape(.rect)
-            .onTapGesture(perform: onSelect)
+            .onTapGesture { if !HoldMenu.shared.ownsTouch { onSelect() } }
+            .holdMenu(anchorsToTouch: true) { menuItems }
             // simultaneousGesture lets the deck keep paging sideways while
             // we also watch for upward drags on the card.
             .simultaneousGesture(swipeToClose)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel((tab.isIncognito ? "Incognito, " : "") + (tab.title?.isEmpty == false ? tab.title! : tab.displayName))
+            .accessibilityLabel((tab.isIncognito ? "Incognito, " : "") + (split == nil ? "" : "Split, ") + cardTitle)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction(named: "Close tab", onClose)
+    }
+
+    private var menuItems: [HoldMenuItem] {
+        var items: [HoldMenuItem] = []
+        if split != nil {
+            items.append(HoldMenuItem(title: "End Split", icon: "rectangle", action: onEndSplit))
+        } else if canSplit {
+            items.append(HoldMenuItem(title: "Open in Split", icon: "rectangle.split.1x2", action: onSplit))
+        }
+        items.append(HoldMenuItem(title: split == nil ? "Close Tab" : "Close Both Tabs", icon: "xmark", isDestructive: true, action: onClose))
+        return items
     }
 
     // MARK: - Pieces
@@ -83,27 +113,33 @@ struct TabCard: View, Equatable {
         Color(.systemBackground)
             .frame(width: size.width, height: size.height)
             .overlay(alignment: .top) {
-                TabPicture(tab: tab) { image in
-                    if tab.isIncognito {
-                        // Private pages show no picture at all, only this haze.
-                        incognitoFill
-                    } else if let image {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: size.width, height: previewLayout.height, alignment: .topLeading)
-                            .clipped()
-                            .padding(.top, previewLayout.topInset)
-                    } else if !tab.hasSnapshot {
-                        placeholder
-                            .background(Color(.secondarySystemBackground))
+                if let split, !tab.isIncognito {
+                    fittedPage(splitPages(split))
+                } else {
+                    TabPicture(tab: tab) { image in
+                        if tab.isIncognito {
+                            // Private pages show no picture at all, only this haze.
+                            incognitoFill
+                        } else if let image {
+                            // A page last seen in a split has a short picture;
+                            // filling the card would zoom far into it.
+                            let isShort = image.size.height / max(1, image.size.width) < size.height / size.width * 0.75
+                            Image(uiImage: image)
+                                .resizable()
+                                .aspectRatio(contentMode: isShort ? .fit : .fill)
+                                .frame(width: size.width, height: previewLayout.height, alignment: .topLeading)
+                                .clipped()
+                                .padding(.top, previewLayout.topInset)
+                        } else if !tab.hasSnapshot {
+                            placeholder
+                                .background(Color(.secondarySystemBackground))
+                        }
                     }
                 }
             }
             .overlay {
-                if showsLivePage, !tab.isIncognito, !tab.isBlank, !tab.isRestoring,
-                   tab.loadError == nil, let webView = tab.webView {
-                    livePage(webView)
+                if split == nil, let webView = liveWebView(of: tab) {
+                    fittedPage(LiveCardPage(webView: webView))
                 }
             }
             .overlay {
@@ -158,10 +194,47 @@ struct TabCard: View, Equatable {
         )
     }
 
-    private func livePage(_ webView: WKWebView) -> some View {
+    private func liveWebView(of tab: Tab) -> WKWebView? {
+        guard showsLivePage, !tab.isIncognito, !tab.isBlank, !tab.isRestoring, tab.loadError == nil else { return nil }
+        return tab.webView
+    }
+
+    /// Both pages and the divider, at the size they have on screen.
+    private func splitPages(_ split: CardSplit) -> some View {
+        let layout = SplitLayout(height: previewLayout.pageSize.height, topShare: split.topShare)
+        return VStack(spacing: 0) {
+            splitPage(split.top).frame(height: layout.topHeight)
+            Capsule()
+                .fill(.secondary)
+                .frame(width: 44, height: 5)
+                .frame(maxWidth: .infinity)
+                .frame(height: SplitLayout.dividerHeight)
+                .background(Color(.secondarySystemBackground))
+            splitPage(split.bottom).frame(height: layout.bottomHeight)
+        }
+    }
+
+    private func splitPage(_ tab: Tab) -> some View {
+        Color(.systemBackground)
+            .overlay(alignment: .top) {
+                TabPicture(tab: tab) { image in
+                    if let image {
+                        Image(uiImage: image).resizable().scaledToFill()
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    }
+                }
+            }
+            .overlay {
+                if let webView = liveWebView(of: tab) { LiveCardPage(webView: webView) }
+            }
+            .clipped()
+    }
+
+    /// Scales something laid out at the page's real size to fit the card.
+    private func fittedPage(_ page: some View) -> some View {
         let layout = previewLayout
 
-        return LiveCardPage(webView: webView)
+        return page
             .frame(width: layout.pageSize.width, height: layout.pageSize.height)
             .scaleEffect(layout.scale, anchor: .topLeading)
             .frame(width: size.width, height: layout.height, alignment: .topLeading)
@@ -231,7 +304,7 @@ struct TabCard: View, Equatable {
                 .frame(width: faviconSize, height: faviconSize)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(tab.title?.isEmpty == false ? tab.title! : tab.displayName)
+                Text(cardTitle)
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                 if tab.isIncognito {
@@ -248,6 +321,11 @@ struct TabCard: View, Equatable {
         // A fixed height keeps the icon where it was when a second line
         // (Incognito Tab) is added; the text spills out evenly around it.
         .frame(width: size.width, height: faviconSize, alignment: .leading)
+    }
+
+    private var cardTitle: String {
+        if let split { return "\(split.top.displayName) + \(split.bottom.displayName)" }
+        return tab.title?.isEmpty == false ? tab.title! : tab.displayName
     }
 
     @ViewBuilder
@@ -287,6 +365,7 @@ struct TabCard: View, Equatable {
     private var swipeToClose: some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { value in
+                guard !HoldMenu.shared.ownsTouch else { return }
                 if isVerticalDrag == nil {
                     isVerticalDrag = abs(value.translation.height) > abs(value.translation.width)
                 }
@@ -300,7 +379,7 @@ struct TabCard: View, Equatable {
 
                 // "Predicted" includes momentum, so a quick flick also counts.
                 let flick = value.predictedEndTranslation.height
-                if dragOffset < -closeDistance || flick < -400 {
+                if !HoldMenu.shared.ownsTouch, dragOffset < -closeDistance || flick < -400 {
                     UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.5)
                     withAnimation(.easeOut(duration: 0.12)) {
                         dragOffset = -700

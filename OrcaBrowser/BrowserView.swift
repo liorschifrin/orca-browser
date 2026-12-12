@@ -9,6 +9,16 @@ struct BrowserView: View {
 
     @State private var voiceQuery = VoiceQuery()
     @State private var barHeight: CGFloat = 0
+    /// The top page's height while the split's divider is being dragged.
+    @State private var draggedTopHeight: CGFloat?
+    @State private var dragStartTopHeight: CGFloat = 0
+    @State private var isDraggingDivider = false
+    /// The room for pages (see `pagesArea`), for actions outside the page.
+    @State private var lastArea = CGRect.zero
+    /// The keyboard's frame on screen, while it's up.
+    @State private var keyboardFrame: CGRect?
+    /// Set when search was opened to fill the other half of the screen.
+    @State private var searchOpensInSplit = false
     /// How far the slide between tabs has gone, from 0 to 1.
     @State private var slideProgress: CGFloat = 0
     @State private var isSliding = false
@@ -43,6 +53,9 @@ struct BrowserView: View {
     @State private var switcherNeedsReload = false
     /// What's typed into a page's text prompt.
     @State private var dialogText = ""
+    @State private var shownDialog: ShownDialog?
+    /// The last one is still going away. One asked for now would never show.
+    @State private var isDialogClosing = false
     @State private var siteMenu: SiteMenuTarget?
     /// Face ID is being asked for, so the incognito toggle ignores more taps.
     @State private var isUnlockingIncognito = false
@@ -84,12 +97,22 @@ struct BrowserView: View {
                     barMix: $barMix,
                     reloadTrigger: switcherReloadTrigger,
                     onSelect: { tab in
+                        // Undo may have replaced this (blank) card meanwhile.
+                        guard let tab = store.tabs.first(where: { $0.id == tab.id }) ?? store.selectedTab else { return }
                         store.select(tab)
                         closeSwitcher()
                         // Opening the window's empty tab goes on to a new search.
                         if store.space == .incognito, tab.isBlank { openSearch() }
                     },
                     onClose: closeTab,
+                    onSplit: { tab in
+                        store.openSplit(with: tab)
+                        closeSwitcher()
+                    },
+                    onEndSplit: { tab in
+                        store.endSplit(keeping: tab)
+                        switcherReloadTrigger += 1
+                    },
                     onToggleIncognito: toggleIncognito,
                     onCloseIncognito: { isConfirmingCloseIncognito = true },
                     onLeaveStart: { isExitingSwitcher = true }
@@ -120,22 +143,14 @@ struct BrowserView: View {
                     animateEntrance: !tab.peekWasPresented,
                     onPresented: tab.markPeekPresented,
                     onOpenNewTab: {
-                        if let page = tab.takePeek() {
-                            if page.searchText.isEmpty {
-                                page.searchText = tab.searchText
-                                page.searchProviderID = tab.searchProviderID
-                            }
-                            store.adoptPreview(page, inBackground: false)
-                        }
+                        if let page = takePeek(of: tab) { store.adoptPreview(page, inBackground: false) }
+                    },
+                    onOpenSplit: {
+                        guard let page = takePeek(of: tab) else { return }
+                        withAnimation(.easeOut(duration: 0.25)) { store.adoptPreviewInSplit(page) }
                     },
                     onOpenBackground: {
-                        if let page = tab.takePeek() {
-                            if page.searchText.isEmpty {
-                                page.searchText = tab.searchText
-                                page.searchProviderID = tab.searchProviderID
-                            }
-                            store.adoptPreview(page, inBackground: true)
-                        }
+                        if let page = takePeek(of: tab) { store.adoptPreview(page, inBackground: true) }
                     },
                     onOpen: { url in
                         tab.dismissPeek()
@@ -154,7 +169,8 @@ struct BrowserView: View {
                 initialText: searchInitialText,
                 selectInitialText: editingURL == nil,
                 initialProviderID: searchInitialProviderID,
-                showsIncognitoToggle: editingURL == nil,
+                // Both pages of a split are private, or neither is.
+                showsIncognitoToggle: editingURL == nil && !searchOpensInSplit,
                 isInIncognitoWindow: store.space == .incognito,
                 isIncognito: $searchIsIncognito,
                 onAppend: {
@@ -164,6 +180,7 @@ struct BrowserView: View {
                     let isIncognito = searchIsIncognito
                     let replacing = editingURL != nil || (replaceGoogleSearchOnSubmit
                         && store.selectedTab?.isIncognito == isIncognito)
+                    let splitsWith = searchOpensInSplit ? store.selectedTab : nil
                     closeSearch()
                     Task {
                         if replacing, let tab = store.selectedTab,
@@ -171,6 +188,7 @@ struct BrowserView: View {
                             tab.load(url, input: submission.text, providerID: submission.providerID)
                         } else {
                             store.open(submission, isIncognito: isIncognito)
+                            if let splitsWith { store.pairWithCurrent(splitsWith) }
                         }
                         closeSwitcher()
                     }
@@ -190,6 +208,8 @@ struct BrowserView: View {
                 )
             }
 
+            HoldMenuOverlay()
+
             // Hides the screen in the iOS app switcher, but only when what was
             // last on screen is private.
             if scenePhase != .active, store.selectedTab?.isIncognito == true {
@@ -208,6 +228,18 @@ struct BrowserView: View {
         .coordinateSpace(name: "voiceQueryScreen")
         .onGeometryChange(for: CGSize.self) { $0.size } action: { voiceQuery.screenSize = $0 }
         .cancelsVoiceSearchWhenInterrupted(voiceQuery.speech)
+        .keepsDictationWhenInterrupted(Dictation.shared)
+        // What is typed in the search field is private too once its Incognito
+        // switch is on, even before the tab exists.
+        .onChange(of: isSearching, initial: true) { Dictation.shared.hidesFloatingButton = isSearching }
+        .onChange(of: voiceQuery.isPrivate || (isSearching && searchIsIncognito), initial: true) { _, isPrivate in
+            Dictation.shared.isPrivate = isPrivate
+        }
+        // Same rule as `BrowserStore.open`: a search opens privately in the
+        // incognito window, or from an incognito tab.
+        .onChange(of: store.space == .incognito || store.selectedTab?.isIncognito == true, initial: true) { _, isPrivate in
+            voiceQuery.isPrivate = isPrivate
+        }
         .onChange(of: voiceQuery.speech.state) {
             if voiceQuery.speech.state == .idle { voiceQuery.isPresented = false }
         }
@@ -228,8 +260,11 @@ struct BrowserView: View {
             ClipboardOverlay.shared.isSuppressed = isSearching
             store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing)
         }
-        .onChange(of: isSwitching) { InteractionBudget.shared.isSwitching = isSwitching }
-        .onChange(of: store.selectedTabID) { store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing) }
+        .onChange(of: isSwitching) {
+            InteractionBudget.shared.isSwitching = isSwitching
+            store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing)
+        }
+        .onChange(of: tabsOnScreen) { store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing) }
         .onChange(of: scenePhase) {
             store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing)
             // The switch can be decided while the app is still coming forward
@@ -244,12 +279,15 @@ struct BrowserView: View {
                 }
                 // Opening the app with this tab's video in picture in picture
                 // brings the video back into the page.
-                store.selectedTab?.exitPictureInPicture()
-                // Its page may have been closed to free memory while away.
-                store.selectedTab?.reloadAfterCrashIfVisible()
+                for tab in store.visibleTabs {
+                    tab.exitPictureInPicture()
+                    // Its page may have been closed to free memory while away.
+                    tab.reloadAfterCrashIfVisible()
+                }
                 ClipboardCache.shared.refresh()
                 Translation.forgetChromeAvailability()
             } else {
+                HoldMenu.shared.dismiss()
                 // The incognito window never survives leaving the app: coming
                 // back shows the last normal tab, as if it had never existed.
                 if scenePhase == .background { lockIncognito() }
@@ -261,11 +299,12 @@ struct BrowserView: View {
         .onChange(of: store.slide) { startSlideIfVisible() }
         .onChange(of: settings.hidesOpenApp) { store.applyYouTubeSettings(settings) }
         .onChange(of: settings.showsHeaderTools) { store.applyYouTubeSettings(settings) }
+        .onChange(of: settings.showsSponsorSkip) { store.applySponsorSetting() }
         .sheet(isPresented: Binding(
-            get: { store.selectedTab?.isShowingChapters ?? false },
-            set: { store.selectedTab?.isShowingChapters = $0 }
+            get: { chaptersTab != nil },
+            set: { if !$0 { chaptersTab?.isShowingChapters = false } }
         )) {
-            if let tab = store.selectedTab { ChaptersSheet(tab: tab) }
+            if let tab = chaptersTab { ChaptersSheet(tab: tab) }
         }
         .onChange(of: settings.hideShorts) {
             store.applyShortsSetting(settings.hideShorts)
@@ -276,13 +315,20 @@ struct BrowserView: View {
         .onChange(of: settings.speedBumpsInPage) {
             store.applySpeedBumpSettings(settings.speedBumpsInPage)
         }
+        .onChange(of: InstagramLimits.pageSettings(settings, budget: ReelBudget.shared)) { _, new in
+            store.applyInstagramSettings(new)
+        }
         .onChange(of: settings.blockRedditPrompt) {
             store.applyRedditPromptSetting(settings.blockRedditPrompt)
+        }
+        .onChange(of: settings.keepsXInBrowser) {
+            store.applyKeepsXInBrowserSetting(settings.keepsXInBrowser)
         }
         .onChange(of: settings.blockAds) { ContentBlocker.shared.settingsChanged() }
         .onChange(of: settings.blockTrackers) { ContentBlocker.shared.settingsChanged() }
         .onChange(of: settings.blockCookieBanners) { ContentBlocker.shared.settingsChanged() }
         .onChange(of: settings.autoArchiveTabs) { archiveInactiveTabs() }
+        .onChange(of: store.reopenedCount) { if isSwitching { switcherReloadTrigger += 1 } }
         .onChange(of: settings.autoArchiveDays) { archiveInactiveTabs() }
         .sheet(isPresented: $isShowingArchive, onDismiss: {
             switcherReloadTrigger += 1
@@ -368,29 +414,33 @@ struct BrowserView: View {
         .alert(
             dialogTitle,
             isPresented: Binding(
-                get: { dialogTab?.dialog != nil },
-                set: { if !$0 { dialogTab?.answerDialog(.cancel) } }
+                get: { shownDialog != nil },
+                set: {
+                    guard !$0 else { return }
+                    shownDialog?.answer(.cancel)
+                    dismissShownDialog()
+                }
             ),
-            presenting: dialogTab?.dialog
-        ) { dialog in
-            dialogButtons(dialog)
-        } message: { dialog in
-            Text(dialog.message)
+            presenting: shownDialog
+        ) { shown in
+            dialogButtons(shown)
+        } message: { shown in
+            Text(shown.dialog.message)
         }
-        .onChange(of: dialogTab?.dialog?.id) {
-            if case .prompt(let defaultText) = dialogTab?.dialog?.kind { dialogText = defaultText }
-        }
+        .onChange(of: [dialogTab?.dialog?.id, shownDialog?.dialog.id, shownDialog?.tab.dialog?.id]) { updateShownDialog() }
         .sheet(isPresented: $isShowingSettings) {
             SettingsView(settings: settings, onDone: { isShowingSettings = false })
         }
         // Every so often, unload tabs that have sat unused for a while.
         .task {
             PerformanceTrace.signposter.emitEvent("Browser shell mounted")
+            VoiceSearch.removeLeftoverRecordingsOnce()
             await store.restoreSession()
             if store.selectedTab?.isBlank == true, !isSearching { openSearch() }
             if isSwitching { switcherReloadTrigger += 1 }
             ContentBlocker.shared.start()
             ClipboardOverlay.shared.install()
+            DictationWindow.install()
             ClipboardCache.shared.refresh()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
@@ -404,15 +454,24 @@ struct BrowserView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
             ClipboardCache.shared.pasteboardChanged()
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { keyboardMoved($0) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.25)) { keyboardFrame = nil }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             store.unloadBackgroundTabs()
         }
     }
 
-    /// An Incognito tab or an Incognito search is what's on screen.
-    /// The app is open and search isn't covering the pages.
-    private var pagesAreShowing: Bool { scenePhase == .active && !isSearching }
+    /// The current tab, the one beside it, and a held link's preview.
+    private var tabsOnScreen: [Tab.ID?] {
+        [store.selectedTabID, store.splitPartner?.id, store.selectedTab?.peek?.tab.id]
+    }
 
+    /// The app is open and search isn't covering the pages.
+    private var pagesAreShowing: Bool { scenePhase == .active && !isSearching && !isSwitching }
+
+    /// An Incognito tab or an Incognito search is what's on screen.
     private var isShowingPrivately: Bool {
         isSearching ? searchIsIncognito : store.selectedTab?.isIncognito == true
     }
@@ -425,10 +484,24 @@ struct BrowserView: View {
         }
     }
 
-    /// Room the playback bar takes above the bottom bar: none unless the
-    /// current tab is on a watch page.
+    /// The tab whose video the playback bar controls: the current one, or the
+    /// page beside it, so the bar stays while you use the other page.
+    private var playbackTab: Tab? { store.visibleTabs.first(where: \.playback.isAvailable) }
+
+    private var chaptersTab: Tab? { store.visibleTabs.first(where: \.isShowingChapters) }
+
+    /// Room the playback bar takes above the bottom bar: none unless there's
+    /// a watch page on screen.
     private var playbackBarHeight: CGFloat {
-        settings.showsPlaybackBar && store.selectedTab?.playback.isAvailable == true ? PlaybackBar.height : 0
+        settings.showsPlaybackBar && playbackTab != nil ? PlaybackBar.height : 0
+    }
+
+    /// Seconds the skip button would jump past the sponsored segment
+    /// playing now; nil when there's no such segment (or no button).
+    private var sponsorSecondsLeft: Int? {
+        guard settings.showsSponsorSkip, let playback = playbackTab?.playback,
+              let seconds = playback.sponsorSecondsLeft, seconds > 0 else { return nil }
+        return seconds
     }
 
     /// Runs the slide between tabs, once the app is on screen to show it.
@@ -450,107 +523,167 @@ struct BrowserView: View {
     private func slideOffset(for tab: Tab) -> CGFloat {
         guard let slide = store.slide else { return 0 }
         let width = UIScreen.main.bounds.width
-        if tab.id == slide.incoming { return (1 - slideProgress) * width }
-        if tab.id == slide.outgoing { return -slideProgress * width * 0.3 }
+        // Two pages sharing the screen move together.
+        if store.sharesScreen(tab.id, with: slide.incoming) { return (1 - slideProgress) * width }
+        if store.sharesScreen(tab.id, with: slide.outgoing) { return -slideProgress * width * 0.3 }
         return 0
+    }
+
+    // MARK: - Split screen
+
+    /// The keyboard came up or changed height. Typing in the bottom page of a
+    /// split moves that page above it (see `SplitLayout`).
+    private func keyboardMoved(_ notification: Notification) {
+        guard let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let isUp = frame.minY < UIScreen.main.bounds.maxY
+        withAnimation(.easeOut(duration: 0.25)) { keyboardFrame = isUp ? frame : nil }
+    }
+
+    /// How a split's pages share `area` (in screen coordinates).
+    private func splitLayout(_ split: TabSplit, in area: CGRect) -> SplitLayout {
+        if let draggedTopHeight, split == store.visibleSplit {
+            return SplitLayout(height: area.height, draggedTo: draggedTopHeight)
+        }
+        // The keyboard is for a page only when nothing is over the pages.
+        let typing = split.bottom == store.selectedTabID && !isSearching && !isSwitching
+            && store.selectedTab?.peek == nil
+        let covered = typing ? keyboardFrame.map { max(0, area.maxY - $0.minY) } ?? 0 : 0
+        return SplitLayout(height: area.height, topShare: split.topShare, covered: covered)
+    }
+
+    /// Where a tab's page goes: all of the area, or its part of a split. Tabs
+    /// off screen keep their place too, so they needn't lay out again.
+    private func pageFrame(of id: Tab.ID, in area: CGRect) -> CGRect {
+        guard let split = store.split(of: id) else { return CGRect(origin: .zero, size: area.size) }
+        let layout = splitLayout(split, in: area)
+        let part = split.top == id ? layout.top : layout.bottom
+        return CGRect(x: 0, y: part.y, width: area.width, height: part.height)
+    }
+
+    private func dividerDragged(_ value: DragGesture.Value, in area: CGRect) {
+        guard let split = store.visibleSplit, !HoldMenu.shared.ownsTouch else { return }
+        if !isDraggingDivider {
+            isDraggingDivider = true
+            dragStartTopHeight = splitLayout(split, in: area).topHeight
+            // Dragging uses all the room there is, so the keyboard makes way.
+            if keyboardFrame != nil { store.selectedTab?.webView?.endEditing(true) }
+        }
+        let before = draggedTopHeight.map { SplitLayout.release(topHeight: $0, in: area.height) }
+        let top = dragStartTopHeight + value.translation.height
+        draggedTopHeight = top
+        // A tick where letting go starts to mean something else.
+        let after = SplitLayout.release(topHeight: top, in: area.height)
+        if let before, before.kind != after.kind {
+            UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.6)
+        }
+    }
+
+    private func dividerReleased(_ value: DragGesture.Value, in area: CGRect) {
+        guard isDraggingDivider, let split = store.visibleSplit else { return }
+        isDraggingDivider = false
+        let top = dragStartTopHeight + value.translation.height
+        switch SplitLayout.release(topHeight: top, in: area.height) {
+        case .resize(let share):
+            withAnimation(.spring(duration: 0.25, bounce: 0)) {
+                store.resizeSplit(topShare: share)
+                draggedTopHeight = nil
+            }
+        case .closeTop: endSplit(keeping: split.bottom, draggingTo: 0)
+        case .closeBottom: endSplit(keeping: split.top, draggingTo: area.height)
+        }
+    }
+
+    /// Does nothing after a drag that ended as it should.
+    private func dividerCancelled() {
+        guard isDraggingDivider else { return }
+        isDraggingDivider = false
+        withAnimation(.spring(duration: 0.25, bounce: 0)) { draggedTopHeight = nil }
+    }
+
+    /// Slides the divider off the side that's closing, then shows one page.
+    private func endSplit(keeping id: Tab.ID, draggingTo topHeight: CGFloat) {
+        guard let kept = store.tabs.first(where: { $0.id == id }) else { return }
+        withAnimation(.easeOut(duration: 0.2)) {
+            draggedTopHeight = topHeight
+        } completion: {
+            store.endSplit(keeping: kept)
+            draggedTopHeight = nil
+        }
+    }
+
+    /// Ends the split from a menu: the current page takes the screen.
+    private func endSplit(in area: CGRect) {
+        guard let split = store.visibleSplit else { return }
+        draggedTopHeight = splitLayout(split, in: area).topHeight
+        endSplit(keeping: store.selectedTabID, draggingTo: split.top == store.selectedTabID ? area.height : 0)
+    }
+
+    private func swapSplit() {
+        withAnimation(.spring(duration: 0.35, bounce: 0)) { store.swapSplit() }
+    }
+
+    /// A held link's page, which takes over the tab's search text.
+    private func takePeek(of tab: Tab) -> Tab? {
+        guard let page = tab.takePeek() else { return nil }
+        if page.searchText.isEmpty {
+            page.searchText = tab.searchText
+            page.searchProviderID = tab.searchProviderID
+        }
+        return page
+    }
+
+    /// What holding the tabs button offers.
+    private var tabsMenu: [HoldMenuItem] {
+        if store.visibleSplit != nil { return splitMenu }
+        guard let tab = store.selectedTab, !tab.isBlank else { return [] }
+        var items: [HoldMenuItem] = []
+        if let other = store.splitCandidate {
+            items.append(HoldMenuItem(title: "Split with \(other.displayName)", icon: "rectangle.split.1x2") {
+                withAnimation(.easeOut(duration: 0.25)) { store.openSplit(with: other) }
+            })
+        }
+        items.append(HoldMenuItem(title: "New Tab in Split", icon: "plus.rectangle") { openSearch(inSplit: true) })
+        return items
+    }
+
+    /// The same from the tabs button and the divider.
+    private var splitMenu: [HoldMenuItem] {
+        [
+            HoldMenuItem(title: "Swap Pages", icon: "arrow.up.arrow.down", action: swapSplit),
+            HoldMenuItem(title: "End Split", icon: "rectangle") { endSplit(in: lastArea) }
+        ]
+    }
+
+    /// The divider, the outline of the page the bar is about, and the pages
+    /// that can't show themselves yet.
+    @ViewBuilder
+    private func splitOverlays(_ split: TabSplit, in area: CGRect) -> some View {
+        let layout = splitLayout(split, in: area)
+        let focused = pageFrame(of: store.selectedTabID, in: area)
+        let offset = store.selectedTab.map(slideOffset) ?? 0
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(.tint, lineWidth: 2)
+            .frame(width: focused.width, height: focused.height)
+            .position(x: focused.midX + offset, y: focused.midY)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        SplitDivider(
+            isDragging: isDraggingDivider,
+            menuItems: { splitMenu },
+            onDrag: { dividerDragged($0, in: area) },
+            onDragEnd: { dividerReleased($0, in: area) },
+            onDragCancel: dividerCancelled
+        )
+        .frame(width: area.width, height: SplitLayout.dividerHeight)
+        .position(x: area.width / 2 + offset, y: layout.dividerCenter)
     }
 
     /// Every tab's web view, then error/start states. (The bars sit above.)
     private var page: some View {
         let isIncognito = store.selectedTab?.isIncognito == true
         let inWindow = store.space == .incognito
-        return ZStack(alignment: .bottom) {
-            // All tabs stay mounted; only the selected one is visible.
-            ForEach(store.tabs.filter(\.isLoaded)) { tab in
-                WebViewHost(
-                    webView: tab.webView!,
-                    isActive: tab.id == store.selectedTabID,
-                    keepsVisible: tab.id == store.slide?.outgoing,
-                    onPreviewLink: { url in
-                        guard tab.id == store.selectedTabID else { return }
-                        tab.openPeek(url)
-                    },
-                    onVisible: {
-                        tab.finishRestoringIfVisible()
-                        tab.reloadAfterCrashIfVisible()
-                    }
-                )
-                // Sit between the status bar and the floating bar (and the
-                // playback bar above it), so nothing on the page (header
-                // buttons, the end of an inner scrolling panel like comments)
-                // is hidden behind them.
-                .padding(.bottom, barHeight + playbackBarHeight)
-                .offset(x: slideOffset(for: tab))
-                .zIndex(tab.id == store.slide?.incoming ? 1 : 0)
-            }
-
-            if let tab = store.selectedTab, tab.playback.isAvailable, settings.showsPlaybackBar {
-                PlaybackBar(tab: tab)
-                    .padding(.bottom, barHeight)
-            }
-
-            if let tab = store.selectedTab {
-                // A tab that was unloaded takes a moment to come back; show its
-                // card picture meanwhile instead of a white page.
-                if tab.isRestoring, let image = tab.snapshot {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .clipped()
-                        .padding(.bottom, barHeight)
-                        .allowsHitTesting(false)
-                        // The card is already visible during the switcher exit.
-                        // Show this same picture at full opacity on handoff.
-                        .transition(.identity)
-                }
-                // Stop these above the bar so its buttons stay usable.
-                if store.isRestoringSession && tab.isBlank {
-                    Text("Restoring tabs…")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if tab.isBlank {
-                    StartView()
-                        .padding(.bottom, barHeight)
-                } else if let error = tab.loadError {
-                    ErrorView(error: error, retry: tab.retryFailedLoad)
-                        .padding(.bottom, barHeight)
-                }
-
-                // Not in the incognito window: it would hand the page's
-                // address to Chrome without asking.
-                if tab.isForeignLanguage, !isSwitching, store.space == .normal, let url = tab.url,
-                   Translation.canOpenInChrome(url) {
-                    Button { Translation.openInChrome(url) } label: {
-                        Image(systemName: "translate")
-                            .font(.system(size: 17, weight: .semibold))
-                            .frame(width: 44, height: 44)
-                            .background(.regularMaterial, in: Circle())
-                            .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Translate in Chrome")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .padding(.leading, 12)
-                    .padding(.bottom, barHeight + 12)
-                }
-
-                if settings.showsArchiveButton, tab.isArticle, !isSwitching, let url = tab.url,
-                   let archived = ArchivePage.url(for: url) {
-                    Button { tab.load(archived) } label: {
-                        Image(systemName: "building.columns")
-                            .font(.system(size: 17, weight: .semibold))
-                            .frame(width: 44, height: 44)
-                            .background(.regularMaterial, in: Circle())
-                            .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Open in archive.ph")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                    .padding(.trailing, 12)
-                    .padding(.bottom, barHeight + 12)
-                }
-            }
+        return GeometryReader { geometry in
+            pages(in: pagesArea(geometry))
         }
         // The page shrinks a little to leave room for the strip.
         .padding(.top, isIncognito ? Self.incognitoBarHeight : 0)
@@ -565,6 +698,139 @@ struct BrowserView: View {
                     .accessibilityLabel(inWindow ? "Incognito window" : "Incognito tab")
             }
         }
+    }
+
+    /// The room for pages, in screen coordinates: between the status bar and
+    /// the floating bar (and the playback bar above it), so nothing on a page
+    /// (header buttons, the end of an inner scrolling panel like comments) is
+    /// hidden behind them.
+    private func pagesArea(_ geometry: GeometryProxy) -> CGRect {
+        var area = geometry.frame(in: .global)
+        area.size.height = max(0, area.height - barHeight - playbackBarHeight)
+        return area
+    }
+
+    private func pages(in area: CGRect) -> some View {
+        ZStack(alignment: .bottom) {
+            // All tabs stay mounted; only the selected one, and the one
+            // sharing a split with it, are visible.
+            ForEach(store.tabs.filter(\.isLoaded)) { tab in
+                let frame = pageFrame(of: tab.id, in: area)
+                WebViewHost(
+                    webView: tab.webView!,
+                    isActive: store.sharesScreen(tab.id, with: store.selectedTabID),
+                    keepsVisible: store.slide.map { store.sharesScreen(tab.id, with: $0.outgoing) } ?? false,
+                    onPreviewLink: { url in
+                        store.focusSplitPage(tab)
+                        guard tab.id == store.selectedTabID else { return }
+                        tab.openPeek(url)
+                    },
+                    onVisible: {
+                        tab.finishRestoringIfVisible()
+                        tab.reloadAfterCrashIfVisible()
+                    },
+                    onTouch: { store.focusSplitPage(tab) },
+                    onResize: { tab.pageScrolled() }
+                )
+                .frame(width: frame.width, height: frame.height)
+                .position(x: frame.midX + slideOffset(for: tab), y: frame.midY)
+                .zIndex(store.slide.map { store.sharesScreen(tab.id, with: $0.incoming) } == true ? 1 : 0)
+            }
+
+            if let partner = store.splitPartner {
+                pageStandIn(partner, in: pageFrame(of: partner.id, in: area))
+            }
+
+            // Before the bars, so it slides in from under them.
+            ZStack {
+                if let tab = playbackTab, let seconds = sponsorSecondsLeft {
+                    SponsorSkipButton(seconds: seconds) { tab.send(.skipSponsor) }
+                        .transition(.move(edge: .bottom))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.bottom, barHeight + playbackBarHeight)
+            .animation(.easeOut(duration: 0.25), value: sponsorSecondsLeft != nil)
+
+            if let tab = playbackTab, settings.showsPlaybackBar {
+                PlaybackBar(tab: tab)
+                    .padding(.bottom, barHeight)
+            }
+
+            if let tab = store.selectedTab {
+                let frame = pageFrame(of: tab.id, in: area)
+                pageStandIn(tab, in: frame)
+
+                // Not in the incognito window: it would hand the page's
+                // address to Chrome without asking.
+                if tab.isForeignLanguage, !isSwitching, store.space == .normal, let url = tab.url,
+                   Translation.canOpenInChrome(url) {
+                    Button { Translation.openInChrome(url) } label: {
+                        Image(systemName: "translate")
+                            .font(.system(size: 17, weight: .semibold))
+                            .frame(width: 44, height: 44)
+                            .background(.regularMaterial, in: Circle())
+                            .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Translate in Chrome")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 12)
+                    .padding(.bottom, barHeight + playbackBarHeight + area.height - frame.maxY + 12)
+                }
+
+                if settings.showsArchiveButton, tab.isArticle, !isSwitching, let url = tab.url,
+                   let archived = ArchivePage.url(for: url) {
+                    Button { tab.load(archived) } label: {
+                        Image(systemName: "building.columns")
+                            .font(.system(size: 17, weight: .semibold))
+                            .frame(width: 44, height: 44)
+                            .background(.regularMaterial, in: Circle())
+                            .shadow(color: .black.opacity(0.2), radius: 6, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open in archive.ph")
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.trailing, 12)
+                    .padding(.bottom, barHeight + playbackBarHeight + area.height - frame.maxY + 12)
+                }
+            }
+
+            if let split = store.visibleSplit { splitOverlays(split, in: area) }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .coordinateSpace(name: "splitPages")
+        .onChange(of: area, initial: true) { lastArea = area }
+    }
+
+    /// What covers a tab's page while it has nothing to show.
+    private func pageStandIn(_ tab: Tab, in frame: CGRect) -> some View {
+        ZStack {
+            // A tab that was unloaded takes a moment to come back; show its
+            // card picture meanwhile instead of a white page.
+            if tab.isRestoring, let image = tab.snapshot {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: frame.width, height: frame.height, alignment: .top)
+                    .clipped()
+                    .allowsHitTesting(false)
+                    // The card is already visible during the switcher exit.
+                    // Show this same picture at full opacity on handoff.
+                    .transition(.identity)
+            }
+            // Stop these above the bar so its buttons stay usable.
+            if store.isRestoringSession && tab.isBlank {
+                Text("Restoring tabs…")
+                    .foregroundStyle(.secondary)
+            } else if tab.isBlank {
+                StartView()
+            } else if let error = tab.loadError {
+                ErrorView(error: error, retry: tab.retryFailedLoad)
+            }
+        }
+        .frame(width: frame.width, height: frame.height)
+        .position(x: frame.midX + slideOffset(for: tab), y: frame.midY)
     }
 
     /// Both bottom bars, stacked above the page and the switcher, fading
@@ -586,6 +852,7 @@ struct BrowserView: View {
                             siteMenu = SiteMenuTarget(tab: tab, site: site)
                         },
                         onShowTabs: openSwitcher,
+                        tabsMenu: { tabsMenu },
                         onShowBuildNotes: { isShowingBuildNotes = true },
                         onVoiceSearch: openVoiceQuery
                     )
@@ -615,6 +882,17 @@ struct BrowserView: View {
                     // where the browser bar's is. No padding of its own.
                     .opacity(barMix)
                     .allowsHitTesting(barMix > 0.5)
+
+                    Group {
+                        if store.space == .normal, !store.recentlyClosed.isEmpty {
+                            UndoCloseButton(action: undoClose)
+                                .padding(.bottom, barHeight + 8)
+                                .transition(.scale(scale: 0.8).combined(with: .opacity))
+                        }
+                    }
+                    .animation(.spring(duration: 0.3), value: store.recentlyClosed.isEmpty)
+                    .opacity(barMix)
+                    .allowsHitTesting(barMix > 0.5)
                 }
             }
             // Anchor both bars to the bottom of the available screen.
@@ -642,42 +920,78 @@ struct BrowserView: View {
     // MARK: - Page dialogs
 
     /// The tab whose page is waiting on a dialog: the held link's page if it
-    /// asked, else the current page.
+    /// asked, else the current page, else the one beside it.
     private var dialogTab: Tab? {
         guard let tab = store.selectedTab else { return nil }
         if let peekTab = tab.peek?.tab, peekTab.dialog != nil { return peekTab }
+        if tab.dialog == nil, let partner = store.splitPartner, partner.dialog != nil { return partner }
         return tab
     }
 
+    /// The dialog on screen and the page that asked. With two pages showing,
+    /// the other one can ask meanwhile; it waits its turn, and an answer only
+    /// ever goes to the page it was meant for.
+    private struct ShownDialog {
+        let tab: Tab
+        let dialog: PageDialog
+
+        var isWaiting: Bool { tab.dialog?.id == dialog.id }
+
+        func answer(_ response: PageDialog.Response) {
+            if isWaiting { tab.answerDialog(response) }
+        }
+    }
+
+    private func updateShownDialog() {
+        if let shownDialog {
+            if !shownDialog.isWaiting { dismissShownDialog() }
+        } else if !isDialogClosing, let tab = dialogTab, let dialog = tab.dialog {
+            if case .prompt(let defaultText) = dialog.kind { dialogText = defaultText }
+            shownDialog = ShownDialog(tab: tab, dialog: dialog)
+        }
+    }
+
+    private func dismissShownDialog() {
+        guard shownDialog != nil else { return }
+        shownDialog = nil
+        isDialogClosing = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            isDialogClosing = false
+            updateShownDialog()
+        }
+    }
+
     private var dialogTitle: String {
-        guard let dialog = dialogTab?.dialog else { return "" }
+        guard let dialog = shownDialog?.dialog else { return "" }
         return dialog.site.map { "\($0) says" } ?? "This page says"
     }
 
     @ViewBuilder
-    private func dialogButtons(_ dialog: PageDialog) -> some View {
+    private func dialogButtons(_ shown: ShownDialog) -> some View {
+        let dialog = shown.dialog
         switch dialog.kind {
         case .alert:
-            Button("OK") { dialogTab?.answerDialog(.ok(text: nil)) }
+            Button("OK") { shown.answer(.ok(text: nil)) }
         case .confirm:
-            Button("Cancel", role: .cancel) { dialogTab?.answerDialog(.cancel) }
-            Button("OK") { dialogTab?.answerDialog(.ok(text: nil)) }
+            Button("Cancel", role: .cancel) { shown.answer(.cancel) }
+            Button("OK") { shown.answer(.ok(text: nil)) }
         case .prompt:
             TextField("", text: $dialogText)
-            Button("Cancel", role: .cancel) { dialogTab?.answerDialog(.cancel) }
-            Button("OK") { dialogTab?.answerDialog(.ok(text: dialogText)) }
+            Button("Cancel", role: .cancel) { shown.answer(.cancel) }
+            Button("OK") { shown.answer(.ok(text: dialogText)) }
         case .openApp:
-            Button("Cancel", role: .cancel) { dialogTab?.answerDialog(.cancel) }
-            Button("Open") { dialogTab?.answerDialog(.ok(text: nil)) }
+            Button("Cancel", role: .cancel) { shown.answer(.cancel) }
+            Button("Open") { shown.answer(.ok(text: nil)) }
         }
         if dialog.isFromPage, let site = dialog.site {
             Button("Block Dialogs from This Site", role: .destructive) {
-                if let rules = dialogTab?.privateRules {
+                if let rules = shown.tab.privateRules {
                     rules.setAllowsDialogs(false, on: site)
                 } else {
                     PageDialogPermissions.shared.setAllowed(false, on: site)
                 }
-                dialogTab?.answerDialog(.cancel)
+                shown.answer(.cancel)
             }
         }
     }
@@ -685,12 +999,13 @@ struct BrowserView: View {
     // MARK: - Actions
 
     /// New tabs start with the previous search or entry selected.
-    private func openSearch(editing url: URL? = nil) {
+    private func openSearch(editing url: URL? = nil, inSplit: Bool = false) {
         InteractionBudget.shared.interacted()
+        searchOpensInSplit = inSplit
         editingURL = url
         searchInitialProviderID = url == nil ? store.selectedTab?.searchProviderID : nil
         searchIsIncognito = store.selectedTab?.isIncognito ?? false
-        searchOpenedFromGoogle = url == nil
+        searchOpenedFromGoogle = url == nil && !inSplit
             && Destination.searchQuery(from: store.selectedTab?.url) != nil
         replaceGoogleSearchOnSubmit = false
         searchInitialText = url?.absoluteString
@@ -778,18 +1093,29 @@ struct BrowserView: View {
         if isSwitching { switcherReloadTrigger += 1 }
     }
 
+    /// The switcher shows a copy of the tabs; have it pick up the one back.
+    private func undoClose() {
+        store.undoClose {
+            if isSwitching { switcherReloadTrigger += 1 }
+        }
+    }
+
     private func closeTab(_ tab: Tab) {
         // The switcher owns the close/reflow animation for both its local
         // card list and the store; avoid a second, longer nested spring.
         let wasInWindow = store.space == .incognito
-        let replacedWithBlank = store.close(tab)
+        let replacedWithBlank = store.closeCard(of: tab)
         // Closing the window's last tab closed the window.
         if wasInWindow, store.space == .normal {
             incognitoSpaceChanged()
             return
         }
-        // Closed the very last tab: go back to the "start fresh" state.
-        if replacedWithBlank {
+        // Closed the very last tab: go back to the "start fresh" state,
+        // unless Undo can bring it back. Then the switcher stays, with its
+        // Undo button, showing the new blank tab.
+        if replacedWithBlank, store.space == .normal, !store.recentlyClosed.isEmpty {
+            switcherReloadTrigger += 1
+        } else if replacedWithBlank {
             closeSwitcher()
             openSearch()
         }

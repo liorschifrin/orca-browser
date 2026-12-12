@@ -48,6 +48,19 @@ enum XNavigation {
         return web
     }
 
+    /// Whether an app link X asked for should go nowhere. X pushes its own app
+    /// in many ways (twitter:, Safari handoffs, its App Store page), so on X
+    /// only links someone else could have posted leave the browser: another
+    /// app's App Store page, an email address or a phone number.
+    static func blocksAppLink(_ url: URL, onPage page: URL?) -> Bool {
+        guard let page, isWebURL(page) else { return false }
+        switch url.scheme?.lowercased() ?? "" {
+        case "mailto", "tel", "sms": return false
+        case "itms-appss", "itms-apps": return url.pathComponents.contains("id333903271")
+        default: return true
+        }
+    }
+
     static func safariUserAgent(from webKitAgent: String) -> String {
         if webKitAgent.contains(" Safari/") { return webKitAgent }
         let version = ProcessInfo.processInfo.operatingSystemVersion
@@ -59,7 +72,29 @@ enum XNavigation {
         if let failed, ["http", "https"].contains(failed.scheme?.lowercased() ?? "") {
             return webURL(forPromotedLink: failed) ?? failed
         }
-        guard let requested, ["http", "https"].contains(requested.scheme?.lowercased() ?? "") else { return nil }
-        return requested
+        // An app redirect while opening X retries the X page. The browser's
+        // own addresses (blob:, data:) aren't app redirects; they retry themselves.
+        let isAppRedirect = failed.map { !browserSchemes.contains($0.scheme?.lowercased() ?? "") } ?? false
+        if let requested, failed == nil || (isAppRedirect && isWebURL(requested)),
+           ["http", "https"].contains(requested.scheme?.lowercased() ?? "") {
+            return requested
+        }
+        return failed
+    }
+
+    private static let browserSchemes: Set<String> = ["blob", "data", "about", "file", "javascript"]
+
+    private static let trackingParameters: Set<String> = ["ct", "s", "t", "src"]
+
+    /// Identifies a destination for the handoff loop guard: X adds tracking
+    /// parameters, so they're ignored, but a different search is a different page.
+    static func destinationKey(_ url: URL) -> String {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let kept = items
+            .filter { !trackingParameters.contains($0.name.lowercased()) && !$0.name.lowercased().hasPrefix("utm_")
+                && !$0.name.lowercased().hasPrefix("ref_") }
+            .map { "\($0.name)=\($0.value ?? "")" }
+            .sorted()
+        return url.path() + "?" + kept.joined(separator: "&")
     }
 }

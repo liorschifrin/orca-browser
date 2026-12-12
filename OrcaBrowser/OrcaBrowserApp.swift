@@ -11,6 +11,8 @@ import SwiftUI
     var body: some Scene {
         WindowGroup {
             BrowserView()
+                // Shortcuts returns here: with Play's tags, or with what went wrong.
+                .onOpenURL { AddToPlay.handleCallback($0) }
         }
     }
 }

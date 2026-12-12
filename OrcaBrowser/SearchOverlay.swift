@@ -503,18 +503,23 @@ struct SearchOverlay: View {
     }
 
     private var shouldNavigateClipboard: Bool {
-        Self.shouldNavigateClipboard(text: text, hasEditedText: hasEditedText)
+        Self.shouldNavigateClipboard(text: text, hasEditedText: hasEditedText, hasSite: activeProvider != nil)
     }
 
-    static func shouldNavigateClipboard(text: String, hasEditedText: Bool) -> Bool {
-        text.isEmpty || !hasEditedText
+    /// A site chip alone is a search waiting for its words, not an empty field.
+    static func shouldNavigateClipboard(text: String, hasEditedText: Bool, hasSite: Bool) -> Bool {
+        text.isEmpty ? !hasSite : !hasEditedText
     }
 
-    /// Opens clipboard text for an untouched entry, otherwise pastes it into the edited field.
+    /// Opens clipboard text for an empty or untouched entry, otherwise pastes it into the field.
     private func useClipboard() {
         isShowingClipboard = false
         if shouldNavigateClipboard {
             onSubmit(SearchSubmission(text: clipboardText))
+        } else if text.isEmpty {
+            // Set rather than typed: a chip remembered from the last search
+            // starts out selected, and typing would replace it.
+            replaceText(with: ChipTextField.oneLine(clipboardText))
         } else {
             ClipboardHistory.typeIntoField(clipboardCache.text)
         }
@@ -544,6 +549,10 @@ struct SearchOverlay: View {
 
             queryField
                 .frame(minWidth: 64)
+
+            if Dictation.shared.isEnabled {
+                DictationMicButton(dictation: .shared, style: .inline)
+            }
 
             if !isInIncognitoWindow, showsIncognitoToggle || isIncognito {
                 incognitoToggle

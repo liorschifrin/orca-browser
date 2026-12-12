@@ -15,6 +15,7 @@ final class BrowserStore {
 
     private var normalTabs: [Tab]
     private var normalSelectedID: Tab.ID
+    private var normalSplits: [TabSplit] = []
     /// Created when first entered, and gone when it is closed.
     private(set) var incognitoWindow: IncognitoWindow?
 
@@ -28,6 +29,14 @@ final class BrowserStore {
         get { space == .normal ? normalSelectedID : incognitoWindow?.selectedTabID ?? normalSelectedID }
         set {
             if space == .normal { normalSelectedID = newValue } else { incognitoWindow?.selectedTabID = newValue }
+        }
+    }
+    /// Pairs of tabs shown together. One whose tab was closed stays listed but
+    /// doesn't count (see `split(of:)`), so Undo brings the pair back too.
+    private var splits: [TabSplit] {
+        get { space == .normal ? normalSplits : incognitoWindow?.splits ?? [] }
+        set {
+            if space == .normal { normalSplits = newValue } else { incognitoWindow?.splits = newValue }
         }
     }
     /// Every tab in both spaces, for settings that reach all live pages.
@@ -44,9 +53,18 @@ final class BrowserStore {
         let outgoing: Tab.ID
     }
     var slide: Slide?
-    /// How many tabs "Close All" has put away. They live on disk only.
-    private(set) var closedTabCount = 0
     private(set) var archivedTabs: [ArchivedTab] = []
+    /// Tabs closed lately, newest last, which the switcher's Undo button
+    /// brings back. Forgotten `undoWindow` after the latest close.
+    private(set) var recentlyClosed: [ArchivedTab.ID] = []
+    @ObservationIgnored private var undoExpiry: Task<Void, Never>?
+    /// The picture revision each just-closed tab had. Undo carries it on, so
+    /// the card reuses the thumbnail it showed and never an older one.
+    @ObservationIgnored private var closedPictureRevisions: [ArchivedTab.ID: Int] = [:]
+    static let undoWindow = Duration.seconds(10)
+    /// Counts tabs put back because archiving them failed, so the switcher
+    /// can show them again.
+    private(set) var reopenedCount = 0
 
     /// Counts up every time a tab becomes the current one. Each tab remembers
     /// the value it got, which gives us "most recently used" ordering.
@@ -61,6 +79,17 @@ final class BrowserStore {
     /// sits immediately to its left.
     var tabsByRecency: [Tab] {
         tabs.sorted { $0.recency < $1.recency }
+    }
+
+    /// The switcher's cards, in the same order: one for each tab, except that
+    /// a split has a single card, in the place of its last used tab.
+    var cardTabs: [Tab] {
+        let ordered = tabsByRecency
+        var covered = Set<Tab.ID>()
+        return ordered.reversed().filter { tab in
+            if let split = split(of: tab.id) { covered.insert(split.other(than: tab.id)) }
+            return !covered.contains(tab.id)
+        }.reversed()
     }
 
     /// Only this many tabs (the selected one and the most recent others)
@@ -101,7 +130,10 @@ final class BrowserStore {
             if restored.count.isMultiple(of: 20) { await Task.yield() }
         }
         applyRestoredTabs(restored, selectedID: saved.selectedID, initialID: initialID)
-        closedTabCount = saved.closedCount
+        // Pages put together while the disk was being read stay that way.
+        normalSplits += saved.splits.filter { split in
+            !normalSplits.contains { $0.contains(split.top) || $0.contains(split.bottom) }
+        }
         archivedTabs = saved.archived
         isRestoringSession = false
         // An early background transition must flush the merged session too;
@@ -116,6 +148,7 @@ final class BrowserStore {
         if space == .normal, let current = selectedTab, !current.isBlank {
             current.activate()
             current.peek?.tab.activate()
+            splitPartner?.activate()
         }
     }
 
@@ -139,7 +172,7 @@ final class BrowserStore {
 
     /// Switches to the tab whose video you came back to, sliding it in.
     private func returnToVideo(in tab: Tab) {
-        guard tab.id != selectedTabID else { return }
+        guard !visibleTabs.contains(where: { $0.id == tab.id }) else { return }
         slide = Slide(incoming: tab.id, outgoing: selectedTabID)
         // The picture in picture window is already on its way back.
         select(tab, exitingPictureInPicture: false)
@@ -179,20 +212,26 @@ final class BrowserStore {
     func save() {
         saveTask?.cancel()
         guard !isRestoringSession else { return }
-        TabPersistence.save(tabs: normalTabs, selectedID: normalSelectedID)
+        TabPersistence.save(tabs: normalTabs, selectedID: normalSelectedID, splits: normalSplits)
     }
 
     /// Unloads tabs beyond the most recent few, and ones left alone too long.
-    /// The selected tab is never unloaded. A held link's page has a web view
+    /// The tabs on screen are never unloaded. A held link's page has a web view
     /// of its own, so it takes a place too, and goes before its tab does.
     func enforceMemoryPolicy() {
         let now = Date.now
         guard let selected = selectedTab else { return }
-        selected.lastViewed = now
+        let visible = visibleTabs
+        for tab in visible { tab.lastViewed = now }
+        let visibleIDs = Set(visible.map(\.id))
 
-        var places = 1 + (selected.peek?.tab.isLoaded == true ? 1 : 0)
+        var places = visible.count + (selected.peek?.tab.isLoaded == true ? 1 : 0)
+        // The other page's held link isn't showing: only this one's is.
+        if let hidden = splitPartner?.peek?.tab, hidden.isLoaded {
+            if places >= Self.liveTabLimit { hidden.unload() } else { places += 1 }
+        }
         let others = tabs
-            .filter { $0.isLoaded && !$0.isBlank && $0.id != selectedTabID }
+            .filter { $0.isLoaded && !$0.isBlank && !visibleIDs.contains($0.id) }
             .sorted { $0.recency > $1.recency }
         for tab in others {
             if places >= Self.liveTabLimit || now.timeIntervalSince(tab.lastViewed) > Self.idleLimit {
@@ -206,11 +245,13 @@ final class BrowserStore {
         }
     }
 
-    /// iOS says memory is short: keep only the page being looked at.
+    /// iOS says memory is short: keep only what's being looked at.
     func unloadBackgroundTabs() {
-        for tab in allTabs where tab.id != selectedTabID {
+        let visibleIDs = Set(visibleTabs.map(\.id))
+        for tab in allTabs where !visibleIDs.contains(tab.id) {
             tab.unload()
         }
+        splitPartner?.peek?.tab.unload()
         CardThumbnails.shared.removeAll()
         // Saving also lets go of the unloaded tabs' pictures.
         save()
@@ -224,14 +265,18 @@ final class BrowserStore {
     func archiveInactiveTabs(now: Date = .now) {
         let settings = AppSettings.shared
         guard !isRestoringSession, settings.autoArchiveTabs else { return }
+        // The other page of a split on screen is in use as well.
+        let partnerID = normalSplits.first { $0.contains(normalSelectedID) }?.other(than: normalSelectedID)
         let closing = normalTabs.filter {
-            Self.shouldAutoArchive($0, selectedID: normalSelectedID, days: settings.autoArchiveDays, now: now)
+            $0.id != partnerID && Self.shouldAutoArchive($0, selectedID: normalSelectedID, days: settings.autoArchiveDays, now: now)
         }
-        guard !closing.isEmpty,
-              let entries = try? TabPersistence.archive(closing, among: normalTabs, selectedID: normalSelectedID, now: now)
+        guard !closing.isEmpty else { return }
+        let ids = Set(closing.map(\.id))
+        let entries = archivedTabs.filter { !ids.contains($0.id) }
+            + closing.map { TabPersistence.archivedEntry(for: $0, at: now, reason: .inactive) }
+        guard (try? TabPersistence.archive(closing, among: normalTabs, selectedID: normalSelectedID, splits: normalSplits, list: entries)) != nil
         else { return }
 
-        let ids = Set(closing.map(\.id))
         normalTabs.removeAll { ids.contains($0.id) }
         for tab in closing { tab.teardown() }
         archivedTabs = entries
@@ -244,6 +289,9 @@ final class BrowserStore {
             if !inBackground { select(existing) }
         } else {
             let tab = try TabPersistence.restoreArchived(entry)
+            // Picked from the archive it comes back on its own; only Undo
+            // brings back the split it was closed with.
+            splits.removeAll { $0.contains(tab.id) }
             tab.lastOpenedAt = .now
             watch([tab])
             tabs.append(tab)
@@ -255,15 +303,116 @@ final class BrowserStore {
             }
         }
         save()
-        archivedTabs = try TabPersistence.removeArchived(entry.id)
+        try forgetArchived(entry)
     }
 
     func deleteArchived(_ entry: ArchivedTab) throws {
-        archivedTabs = try TabPersistence.removeArchived(entry.id)
+        try forgetArchived(entry)
+    }
+
+    private func forgetArchived(_ entry: ArchivedTab) throws {
+        let remaining = archivedTabs.filter { $0.id != entry.id }
+        try TabPersistence.removeArchived(entry.id, list: remaining)
+        archivedTabs = remaining
+        recentlyClosed.removeAll { $0 == entry.id }
+    }
+
+    /// Brings back the tab closed last. With only a blank tab open it takes
+    /// the blank one's place and becomes current; otherwise it returns in
+    /// the background, like "Open in Background" in the archive.
+    /// Undo works from disk in the background; `finish` runs once the tab
+    /// is back (or couldn't be). Each tap takes the next tab at once, so
+    /// quick taps never bring back the same one twice.
+    /// Two pages closed together as a split come back together.
+    func undoClose(then finish: @escaping @MainActor () -> Void = {}) {
+        guard space == .normal else { return finish() }
+        if recentlyClosed.count > 1, let last = recentlyClosed.last,
+           splits.contains(where: { $0.contains(last) && $0.contains(recentlyClosed[recentlyClosed.count - 2]) }) {
+            undoLastClose {}
+        }
+        undoLastClose(then: finish)
+    }
+
+    private func undoLastClose(then finish: @escaping @MainActor () -> Void) {
+        while let id = recentlyClosed.popLast() {
+            guard let entry = archivedTabs.first(where: { $0.id == id }) else { continue }
+            let revision = closedPictureRevisions.removeValue(forKey: id)
+            if recentlyClosed.isEmpty { undoExpiry?.cancel() }
+            TabPersistence.restoreArchivedInBackground(entry, snapshotRevision: revision) { [weak self] tab in
+                if let self {
+                    if let tab {
+                        self.bringBack(tab, from: entry)
+                    } else if self.archivedTabs.contains(where: { $0.id == id }) {
+                        // Its files couldn't be copied back: offer Undo again.
+                        self.closedForUndo(id)
+                        if let revision { self.closedPictureRevisions[id] = revision }
+                    }
+                }
+                finish()
+            }
+            return
+        }
+        undoExpiry?.cancel()
+        finish()
+    }
+
+    /// Puts an undone tab back, unless the archive let go of it meanwhile.
+    private func bringBack(_ tab: Tab, from entry: ArchivedTab) {
+        // The very entry Undo started from: not one from a later close.
+        guard archivedTabs.contains(where: { $0.id == entry.id && $0.archivedAt == entry.archivedAt }),
+              !normalTabs.contains(where: { $0.id == tab.id }) else {
+            TabPersistence.releaseFiles(of: tab.id)
+            return
+        }
+        let remaining = archivedTabs.filter { $0.id != entry.id }
+        archivedTabs = remaining
+        tab.lastOpenedAt = .now
+        // The session is saved with the tab before the archive lets go of
+        // it, so it is never in neither.
+        rejoin(tab)
+        TabPersistence.removeArchivedInBackground(entry.id, list: remaining)
+    }
+
+    /// A tab coming back to the normal tabs. With only blank tabs there it
+    /// takes their place and becomes current; otherwise it returns in the
+    /// background, like "Open in Background" in the archive.
+    private func rejoin(_ tab: Tab) {
+        let blanks = normalTabs.filter(\.isBlank)
+        let replacingBlank = blanks.count == normalTabs.count
+        watch([tab])
+        normalTabs.append(tab)
+        markUsed(tab)
+        if replacingBlank {
+            normalSelectedID = tab.id
+            normalTabs.removeAll { $0.isBlank }
+            for blank in blanks { blank.teardown() }
+            // It is the page on screen now (unless the incognito window is).
+            if space == .normal {
+                tab.activate()
+                tab.peek?.tab.activate()
+            }
+        } else if let current = normalTabs.first(where: { $0.id == normalSelectedID }) {
+            markUsed(current)
+        }
+        // It may complete the split on screen.
+        if space == .normal { splitPartner?.activate() }
+        save()
+    }
+
+    private func closedForUndo(_ id: ArchivedTab.ID) {
+        recentlyClosed.removeAll { $0 == id }
+        recentlyClosed.append(id)
+        undoExpiry?.cancel()
+        undoExpiry = Task { [weak self] in
+            try? await Task.sleep(for: Self.undoWindow)
+            guard !Task.isCancelled else { return }
+            self?.recentlyClosed = []
+            self?.closedPictureRevisions = [:]
+        }
     }
 
     static func shouldAutoArchive(_ tab: Tab, selectedID: Tab.ID, days: Int, now: Date) -> Bool {
-        days > 0 && !tab.isBlank && tab.id != selectedID
+        days > 0 && !tab.isBlank && !tab.isIncognito && tab.id != selectedID
             && now.timeIntervalSince(tab.lastOpenedAt) >= Double(days) * 24 * 60 * 60
     }
 
@@ -294,6 +443,8 @@ final class BrowserStore {
             selectedTab?.lastViewed = .now
             selectedTab?.lastOpenedAt = .now
             tabs.append(tab)
+            // The new page takes the whole screen, or this one's half of it.
+            if let partner = splitPartner { leaveScreen(partner) }
             selectedTabID = tab.id
             markUsed(tab)
             enforceMemoryPolicy()
@@ -341,6 +492,8 @@ final class BrowserStore {
         } else {
             selectedTab?.lastViewed = .now
             selectedTab?.lastOpenedAt = .now
+            // The new page takes the whole screen, or this one's half of it.
+            if let partner = splitPartner { leaveScreen(partner) }
             selectedTabID = tab.id
         }
         enforceMemoryPolicy()
@@ -362,12 +515,14 @@ final class BrowserStore {
         }
     }
 
-    /// Tells every live page whether it's on screen: the app is open, search
-    /// isn't covering the pages, and it's the current tab, or the current
-    /// tab's held-link preview.
+    /// Tells every tab whether its page is on screen: the app is open, search
+    /// isn't covering the pages, and it's the current tab, the one sharing a
+    /// split with it, or the current tab's held-link preview.
     func updatePagesOnScreen(pagesAreShowing: Bool) {
-        let showing = Set([selectedTabID, selectedTab?.peek?.tab.id].compactMap { $0 })
-        for tab in liveTabs {
+        let showing = Set(visibleTabs.map(\.id) + [selectedTab?.peek?.tab.id].compactMap { $0 })
+        // Every tab, loaded or not: a tab remembers it, and tells its page
+        // once one loads.
+        for tab in allTabs.flatMap({ [$0] + ($0.peek.map { [$0.tab] } ?? []) }) {
             tab.setOnScreen(pagesAreShowing && showing.contains(tab.id))
         }
     }
@@ -379,10 +534,23 @@ final class BrowserStore {
         }
     }
 
+    /// Applies the Instagram settings and reel count the same way.
+    func applyInstagramSettings(_ settings: InstagramLimits.PageSettings?) {
+        for tab in liveTabs {
+            tab.setInstagram(settings)
+        }
+    }
+
     /// Applies the Reddit pop-up setting to every tab that has a live web view.
     func applyRedditPromptSetting(_ enabled: Bool) {
         for tab in liveTabs {
             tab.setBlocksRedditPrompt(enabled)
+        }
+    }
+
+    func applyKeepsXInBrowserSetting(_ enabled: Bool) {
+        for tab in liveTabs {
+            tab.setKeepsXInBrowser(enabled)
         }
     }
 
@@ -393,35 +561,176 @@ final class BrowserStore {
         }
     }
 
+    /// The skip sponsors switch changed.
+    func applySponsorSetting() {
+        for tab in liveTabs {
+            tab.sponsorSettingChanged()
+        }
+    }
+
     /// Makes `tab` the current tab. If its video is in picture in picture, the
     /// video comes back into the page, unless the caller says it's already
     /// doing that.
     func select(_ tab: Tab, exitingPictureInPicture: Bool = true) {
-        // A page left behind can't wait on a dialog nobody can see.
-        if tab.id != selectedTabID {
-            selectedTab?.pauseVideos()
-            selectedTab?.answerDialog(.cancel)
-            selectedTab?.peek?.tab.answerDialog(.cancel)
+        // Moving between the two pages of a split leaves both as they are.
+        let wasVisible = visibleTabs
+        for leaving in wasVisible where !sharesScreen(leaving.id, with: tab.id) { leaveScreen(leaving) }
+        if tab.id != selectedTabID { selectedTab?.peek?.tab.answerDialog(.cancel) }
+        for tab in wasVisible {
+            tab.lastViewed = .now
+            tab.lastOpenedAt = .now
         }
-        selectedTab?.lastViewed = .now
-        selectedTab?.lastOpenedAt = .now
-        tab.lastOpenedAt = .now
         // Bring the page back if it had been unloaded.
         tab.activate()
         tab.peek?.tab.activate()
         selectedTabID = tab.id
-        if exitingPictureInPicture { tab.exitPictureInPicture() }
+        splitPartner?.activate()
+        for arriving in visibleTabs {
+            arriving.lastOpenedAt = .now
+            if exitingPictureInPicture, !wasVisible.contains(where: { $0.id == arriving.id }) {
+                arriving.exitPictureInPicture()
+            }
+        }
         markUsed(tab)
         enforceMemoryPolicy()
         scheduleSave()
     }
 
+    /// A page left behind goes quiet, and can't wait on a dialog nobody can see.
+    private func leaveScreen(_ tab: Tab) {
+        tab.lastViewed = .now
+        tab.pauseVideos()
+        tab.answerDialog(.cancel)
+    }
+
+    // MARK: - Split screen
+
+    /// The split a tab is part of, whether it's on screen or not.
+    func split(of id: Tab.ID) -> TabSplit? {
+        guard let split = splits.first(where: { $0.contains(id) }),
+              tabs.contains(where: { $0.id == split.top }),
+              tabs.contains(where: { $0.id == split.bottom }) else { return nil }
+        return split
+    }
+
+    /// The split on screen, if the current tab is in one.
+    var visibleSplit: TabSplit? { split(of: selectedTabID) }
+
+    /// The page sharing the screen with the current tab.
+    var splitPartner: Tab? {
+        guard let id = visibleSplit?.other(than: selectedTabID) else { return nil }
+        return tabs.first { $0.id == id }
+    }
+
+    /// What's on screen: the current tab, then the one sharing it, if any.
+    var visibleTabs: [Tab] { [selectedTab, splitPartner].compactMap { $0 } }
+
+    /// The tab and the one it shares the screen with.
+    func sharesScreen(_ id: Tab.ID, with other: Tab.ID) -> Bool {
+        id == other || split(of: other)?.contains(id) == true
+    }
+
+    /// Both need a page, and a private page never sits beside a normal one. An
+    /// open menu can outlive the tab it's about, so that may be gone.
+    func canSplit(with tab: Tab) -> Bool {
+        guard let current = selectedTab, current.id != tab.id,
+              tabs.contains(where: { $0.id == tab.id }) else { return false }
+        return !current.isBlank && !tab.isBlank && current.isIncognito == tab.isIncognito
+            && split(of: current.id)?.contains(tab.id) != true
+    }
+
+    /// The last used tab that could join the current one. Not one from another
+    /// split, which would break that one up.
+    var splitCandidate: Tab? {
+        tabsByRecency.last { split(of: $0.id) == nil && canSplit(with: $0) }
+    }
+
+    /// Puts `tab` below the current one and makes it current. If the screen is
+    /// split already, it replaces the other page.
+    func openSplit(with tab: Tab) {
+        guard canSplit(with: tab), let current = selectedTab else { return }
+        join(tab, to: current)
+        select(tab)
+        tab.exitPictureInPicture()
+    }
+
+    /// The current tab's held link becomes the page below it.
+    func adoptPreviewInSplit(_ page: Tab) {
+        guard let current = selectedTab else { return }
+        adoptPreview(page, inBackground: false)
+        pairWithCurrent(current)
+    }
+
+    /// Puts a page that has just become current below the one before it.
+    func pairWithCurrent(_ previous: Tab) {
+        guard let current = selectedTab, canSplit(with: previous) else { return }
+        join(current, to: previous)
+        previous.activate()
+        enforceMemoryPolicy()
+        scheduleSave()
+    }
+
+    private func join(_ new: Tab, to current: Tab) {
+        var joined = TabSplit(top: current.id, bottom: new.id)
+        if let old = split(of: current.id) {
+            joined = old
+            if old.top == current.id { joined.bottom = new.id } else { joined.top = new.id }
+            if let replaced = tabs.first(where: { $0.id == old.other(than: current.id) }) { leaveScreen(replaced) }
+        }
+        splits.removeAll { $0.contains(current.id) || $0.contains(new.id) }
+        splits.append(joined)
+    }
+
+    /// The other page of the split was touched: the bar is now about it.
+    func focusSplitPage(_ tab: Tab) {
+        guard tab.id == splitPartner?.id else { return }
+        // The keyboard belongs to the page it was typing in.
+        selectedTab?.webView?.endEditing(true)
+        select(tab)
+    }
+
+    func swapSplit() {
+        guard let split = visibleSplit, let index = splits.firstIndex(of: split) else { return }
+        splits[index].swap()
+        scheduleSave()
+    }
+
+    func resizeSplit(topShare: Double) {
+        guard let split = visibleSplit, let index = splits.firstIndex(of: split) else { return }
+        splits[index].topShare = topShare
+        scheduleSave()
+    }
+
+    /// Ends the split `tab` is in; both stay open as tabs. If it's the one on
+    /// screen, `tab` stays there.
+    func endSplit(keeping tab: Tab) {
+        guard let split = split(of: tab.id) else { return }
+        let partner = split == visibleSplit ? tabs.first { $0.id == split.other(than: tab.id) } : nil
+        splits.removeAll { $0 == split }
+        if let partner {
+            leaveScreen(partner)
+            if selectedTabID != tab.id { select(tab) }
+        }
+        enforceMemoryPolicy()
+        scheduleSave()
+    }
+
+    // MARK: - Closing
+
     /// Closes a tab. Returns true if that was the last one and a fresh blank
     /// tab had to take its place (the app is never left without a tab).
     @discardableResult
     func close(_ tab: Tab) -> Bool {
+        guard tabs.contains(where: { $0.id == tab.id }) else { return false }
+        archiveClosed([tab])
+        return remove(tab)
+    }
+
+    /// The rest of closing a tab, once the archive has it.
+    private func remove(_ tab: Tab) -> Bool {
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return false }
         let wasSelected = tab.id == selectedTabID
+        let partner = split(of: tab.id).flatMap { split in tabs.first { $0.id == split.other(than: tab.id) } }
 
         tabs.remove(at: index)
         tab.teardown()
@@ -436,15 +745,61 @@ final class BrowserStore {
             scheduleSave()
             return true
         }
-        if wasSelected, let previous = tabs.max(by: { $0.recency < $1.recency }) {
-            // Fall back to the tab you were on before this one.
+        if wasSelected, let previous = partner ?? tabs.max(by: { $0.recency < $1.recency }) {
+            // Fall back to the page beside it, or the tab you were on before.
             previous.activate()
             previous.lastOpenedAt = .now
             selectedTabID = previous.id
+            splitPartner?.activate()
             enforceMemoryPolicy()
         }
         scheduleSave()
         return false
+    }
+
+    /// Closes what a switcher card stands for: the tab, and the one sharing a
+    /// split with it. Returns the same as `close`.
+    @discardableResult
+    func closeCard(of tab: Tab) -> Bool {
+        guard let split = split(of: tab.id),
+              let partner = tabs.first(where: { $0.id == split.other(than: tab.id) }) else { return close(tab) }
+        archiveClosed([partner, tab])
+        _ = remove(partner)
+        return remove(tab)
+    }
+
+    /// Tabs you close are kept in the archive. Blank tabs have nothing to
+    /// keep and incognito tabs are never written to disk. Tabs closed together
+    /// are filed together: the archive gets all of them, or none.
+    private func archiveClosed(_ closing: [Tab]) {
+        guard space == .normal, !isRestoringSession else { return }
+        let closing = closing.filter { !$0.isBlank && !$0.isIncognito }
+        guard !closing.isEmpty else { return }
+        let closed = closing.map {
+            (entry: TabPersistence.archivedEntry(for: $0, at: .now, reason: .closed), revision: $0.snapshotRevision)
+        }
+        let ids = Set(closing.map(\.id))
+        archivedTabs = archivedTabs.filter { !ids.contains($0.id) } + closed.map(\.entry)
+        TabPersistence.archiveInBackground(closing, among: normalTabs, selectedID: normalSelectedID, splits: normalSplits, list: archivedTabs) { [weak self] in
+            for (entry, revision) in closed { self?.archiveFailed(entry, snapshotRevision: revision) }
+        }
+        for (entry, revision) in closed {
+            closedPictureRevisions[entry.id] = revision
+            closedForUndo(entry.id)
+        }
+    }
+
+    /// The archive couldn't be written, so the tab wasn't really kept:
+    /// it's put back among the open tabs from its own files.
+    private func archiveFailed(_ entry: ArchivedTab, snapshotRevision: Int) {
+        archivedTabs.removeAll { $0.id == entry.id }
+        // A later close may have written a list that still names it.
+        TabPersistence.saveArchiveListInBackground(archivedTabs)
+        recentlyClosed.removeAll { $0 == entry.id }
+        closedPictureRevisions[entry.id] = nil
+        guard !normalTabs.contains(where: { $0.id == entry.id }) else { return }
+        rejoin(TabPersistence.reopen(entry.tab, snapshotRevision: snapshotRevision))
+        reopenedCount += 1
     }
 
     private func replaceWithBlankTab() {
@@ -453,56 +808,6 @@ final class BrowserStore {
         tabs = [blank]
         selectedTabID = blank.id
         markUsed(blank)
-    }
-
-    // MARK: - Closing and restoring everything
-
-    /// Puts every open tab away on disk and leaves a single blank tab. Once
-    /// the tabs are closed nothing of them stays in memory: their web views
-    /// are torn down and the tabs themselves released.
-    func closeAll() {
-        let closing = tabs.filter { !$0.isBlank || $0.isIncognito }
-        guard space == .normal, !isRestoringSession, !closing.isEmpty else { return }
-        // If they can't be written, they stay open rather than get lost.
-        guard (try? TabPersistence.stashClosed(tabs, selectedID: selectedTabID)) != nil else { return }
-
-        for tab in tabs { tab.teardown() }
-        replaceWithBlankTab()
-        closedTabCount += closing.filter { !$0.isIncognito }.count
-        save()
-    }
-
-    /// Brings back the tabs put away by `closeAll`, none of them loaded except
-    /// the current one. If only a blank tab is open they replace it and the
-    /// most recently used becomes current; otherwise they join the open tabs,
-    /// older than all of them, and the current tab stays put.
-    func restoreClosed() {
-        guard space == .normal, !isRestoringSession else { return }
-        let restored = TabPersistence.unstashClosed()
-        guard !restored.isEmpty else { return }
-
-        let replacing = tabs.allSatisfy(\.isBlank)
-        if replacing {
-            for tab in tabs { tab.teardown() }
-        }
-        let kept = replacing ? [] : tabs
-
-        watch(restored)
-        for tab in restored + kept.sorted(by: { $0.recency < $1.recency }) {
-            markUsed(tab)
-        }
-        for tab in restored { tab.lastOpenedAt = .now }
-        tabs = restored + kept
-        if replacing, let latest = restored.last {
-            latest.activate()
-            latest.peek?.tab.activate()
-            selectedTabID = latest.id
-        }
-        closedTabCount = 0
-        enforceMemoryPolicy()
-        // Only once they're saved again is it safe to forget the closed list.
-        save()
-        TabPersistence.clearClosed()
     }
 
     // MARK: - The incognito window
@@ -568,11 +873,8 @@ final class BrowserStore {
 
     private func switchSpace(to newSpace: Space) {
         guard newSpace != space else { return }
-        if let leaving = selectedTab {
-            leaving.pauseVideos()
-            leaving.answerDialog(.cancel)
-            leaving.peek?.tab.answerDialog(.cancel)
-        }
+        for leaving in visibleTabs { leaveScreen(leaving) }
+        selectedTab?.peek?.tab.answerDialog(.cancel)
         slide = nil
         if space == .incognito {
             // Nothing of a locked window stays on screen or playing.
@@ -585,6 +887,7 @@ final class BrowserStore {
             entering.activate()
             entering.peek?.tab.activate()
             entering.lastOpenedAt = .now
+            splitPartner?.activate()
         }
         enforceMemoryPolicy()
     }

@@ -37,9 +37,13 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         configuration.userContentController.addUserScript(
             YouTubeSpeedBumps.userScript(AppSettings.shared.speedBumpsInPage)
         )
+        configuration.userContentController.addUserScript(InstagramLimits.userScript(
+            InstagramLimits.pageSettings(AppSettings.shared, budget: ReelBudget.shared)
+        ))
         configuration.userContentController.addUserScript(BackgroundPlayback.userScript)
         configuration.userContentController.addUserScript(PlaybackControl.userScript)
         configuration.userContentController.addUserScript(VideoFullscreen.userScript)
+        configuration.userContentController.addUserScript(YouTubeSplitPlayer.userScript)
         configuration.userContentController.addUserScript(YouTubeHeader.userScript(
             hidesOpenApp: AppSettings.shared.hidesOpenApp, showsTools: AppSettings.shared.showsHeaderTools
         ))
@@ -57,6 +61,10 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
                 WeakMessageHandler(self), contentWorld: .page, name: name
             )
         }
+        // Instagram's reel count is reported from its own script world.
+        configuration.userContentController.add(
+            WeakMessageHandler(self), contentWorld: InstagramLimits.world, name: InstagramLimits.messageName
+        )
 
         #if DEBUG
         // Lets Safari's Web Inspector on a Mac attach to pages in debug builds.
@@ -91,6 +99,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
                 forName: name, contentWorld: .page
             )
         }
+        webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: InstagramLimits.messageName, contentWorld: InstagramLimits.world
+        )
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
@@ -112,10 +123,22 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             guard let body = message.body as? [String: Any], let active = body["active"] as? Bool else { return }
             tab?.pictureInPictureChanged(active: active)
         case PlaybackControl.messageName:
-            guard let state = PlaybackControl.State(message: message.body) else { return }
-            tab?.playback = state
+            // Only YouTube's own page; any other site could post here.
+            let host = message.frameInfo.securityOrigin.host.lowercased()
+            guard message.frameInfo.isMainFrame, host == "youtube.com" || host.hasSuffix(".youtube.com"),
+                  let state = PlaybackControl.State(message: message.body) else { return }
+            tab?.playbackReported(state)
         case YouTubeHeader.chaptersMessageName:
             tab?.isShowingChapters = true
+        case InstagramLimits.messageName:
+            guard let body = message.body as? [String: Any], let id = body["id"] as? String else { return }
+            // Only the tab you're looking at spends reels, and never past the
+            // limit, even if another tab took the last one a moment ago.
+            if tab?.isOnScreen == true, AppSettings.shared.limitsReels {
+                ReelBudget.shared.record(id, limit: AppSettings.shared.reelLimit, isPrivate: tab?.isIncognito == true)
+            }
+            // Always answer, so the page drops a reel that wasn't counted.
+            tab?.setInstagram(InstagramLimits.pageSettings(AppSettings.shared, budget: ReelBudget.shared))
         case VideoFullscreen.messageName:
             guard let body = message.body as? [String: Any], let active = body["active"] as? Bool else { return }
             VideoFullscreen.changed(webView, active: active)
@@ -143,11 +166,16 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     /// inside YouTube are caught by the page script.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         let isMainFrame = action.targetFrame?.isMainFrame ?? true
-        if isMainFrame, let url = action.request.url,
+        if AppSettings.shared.keepsXInBrowser, isMainFrame, let url = action.request.url,
            action.request.httpMethod?.uppercased() ?? "GET" == "GET",
            let webURL = XNavigation.webURL(forSafariURL: url) ?? XNavigation.webURL(forPromotedLink: url) {
             decisionHandler(.cancel)
-            recoverXNavigation(to: webURL)
+            if XNavigation.webURL(forSafariURL: url) != nil {
+                recoverXNavigation(to: webURL)
+            } else {
+                // A promo link is the user's own tap, so it can't loop.
+                loadXPage(webURL)
+            }
             return
         }
         if AppSettings.shared.opensShortsAsVideos,
@@ -199,7 +227,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     private func prepareUserAgent(for url: URL, completion: @escaping (Bool) -> Void) {
         userAgentRequest += 1
         let request = userAgentRequest
-        guard XNavigation.isWebURL(url) else {
+        guard AppSettings.shared.keepsXInBrowser, XNavigation.isWebURL(url) else {
             webView.customUserAgent = nil
             completion(true)
             return
@@ -216,8 +244,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             }
             if case .success(let value) = result, let agent = value as? String {
                 xUserAgent = XNavigation.safariUserAgent(from: agent)
-                webView.customUserAgent = xUserAgent
             }
+            // The setting may have been turned off while waiting.
+            webView.customUserAgent = AppSettings.shared.keepsXInBrowser ? xUserAgent : nil
             completion(true)
         }
     }
@@ -225,16 +254,32 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     /// WebKit can reject a server's custom-scheme redirect before asking the
     /// navigation policy delegate. Recover there too, once per destination.
     private func recoverXNavigation(to url: URL) {
-        guard recoveredXURL != url else {
+        // By path: X adds tracking parameters, so the same page can come back
+        // with a different address.
+        guard recoveredXURL.map(XNavigation.destinationKey) != XNavigation.destinationKey(url) else {
             tab?.pageDidFail(NSError(domain: NSURLErrorDomain, code: NSURLErrorUnsupportedURL,
                 userInfo: [NSURLErrorFailingURLErrorKey: url]), beforeCommit: true)
             return
         }
         recoveredXURL = url
+        loadXPage(url)
+    }
+
+    private func loadXPage(_ url: URL) {
         prepareUserAgent(for: url) { [weak self] ready in
             if ready { self?.tab?.load(url) }
         }
     }
+
+    /// Tells the page script about a setting change, and drops the Safari
+    /// identifier straight away when the setting is turned off.
+    func setKeepsXInBrowser(_ enabled: Bool) {
+        // A pending read for the current page still finishes its load; it
+        // checks the setting again before using the Safari identifier.
+        if !enabled { webView.customUserAgent = nil }
+        webView.evaluateJavaScript(XAppPrompt.setScript(enabled: enabled))
+    }
+
     /// `.allow` lets WebKit hand addresses that an installed app claims
     /// (universal links like apps.apple.com) to that app, even when a page
     /// reloads or redirects there on its own. This value, which WebKit leaves
@@ -257,15 +302,25 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     /// Called once the first bytes of a new page arrive, i.e. the old page is
     /// about to be replaced.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        recoveredXURL = nil
+        // A page that hands off to Safari again after it arrived only gets
+        // reloaded once; another page arriving allows a new attempt.
+        if webView.url.map(XNavigation.destinationKey) != recoveredXURL.map(XNavigation.destinationKey) { recoveredXURL = nil }
         tab?.pageDidCommit()
         // The tap led here; what this page does next is up to the page.
         lastLinkTap = nil
-        // The YouTube countdown settings may have changed since this web view
+        // The YouTube countdown and Instagram settings may have changed since this web view
         // was made, and its user script still has the old ones.
         webView.evaluateJavaScript(
             YouTubeSpeedBumps.setScript(AppSettings.shared.speedBumpsInPage), in: nil, in: YouTubeSpeedBumps.world
         )
+        webView.evaluateJavaScript(
+            YouTubeSpeedBumps.onScreenScript(tab?.isOnScreen ?? false) + InstagramLimits.setScript(
+                InstagramLimits.pageSettings(AppSettings.shared, budget: ReelBudget.shared)
+            ),
+            in: nil, in: InstagramLimits.world
+        )
+        // The X pop-up script only acts once it's told the setting is on.
+        webView.evaluateJavaScript(XAppPrompt.setScript(enabled: AppSettings.shared.keepsXInBrowser))
         // Hidden banners often leave the page unable to scroll.
         if ContentBlocker.shared.hidesBanners(on: webView.url, privateRules: tab?.privateRules) {
             webView.evaluateJavaScript(CookieBanners.unlockScrollScript)
@@ -274,7 +329,13 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
 
     /// Failure before anything arrived (offline, bad host, ...).
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if let failed = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+        let nsError = error as NSError
+        // A cancelled or interrupted load was replaced by a newer one, which
+        // a recovery here would undo.
+        let wasReplaced = (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled)
+            || (nsError.domain == "WebKitErrorDomain" && nsError.code == 102)
+        if AppSettings.shared.keepsXInBrowser, !wasReplaced,
+           let failed = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
            let url = XNavigation.webURL(forSafariURL: failed) {
             recoverXNavigation(to: url)
             return
@@ -317,6 +378,10 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         // A tab that's off screen, or the app in the background, can't be
         // what the user just tapped, so it can't leave nor ask.
         guard let tab, !webView.isHidden, webView.window != nil, InteractionBudget.shared.isForeground else { return }
+        // `webView.url` is already the new address while X is still loading.
+        if AppSettings.shared.keepsXInBrowser,
+           XNavigation.blocksAppLink(url, onPage: webView.backForwardList.currentItem?.url)
+            || XNavigation.blocksAppLink(url, onPage: webView.url) { return }
         if isFromPage, let lastLinkTap, Date.now.timeIntervalSince(lastLinkTap) < Self.tapLifetime {
             self.lastLinkTap = nil
             UIApplication.shared.open(url)
@@ -374,9 +439,15 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             let isFromPage = (action.sourceFrame as WKFrameInfo?)?.isMainFrame ?? true
             lastLinkTap = isFromPage ? .now : nil
             // Loading the request here would lose which frame asked.
-            if let url = action.request.url, let appURL = AppLink.appURL(for: url) {
-                openInApp(appURL, isFromPage: isFromPage)
-                return nil
+            if let url = action.request.url {
+                if AppSettings.shared.keepsXInBrowser, let webURL = XNavigation.webURL(forSafariURL: url) {
+                    recoverXNavigation(to: webURL)
+                    return nil
+                }
+                if let appURL = AppLink.appURL(for: url) {
+                    openInApp(appURL, isFromPage: isFromPage)
+                    return nil
+                }
             }
             webView.load(action.request)
         }

@@ -83,6 +83,12 @@ final class Tab: Identifiable {
     /// for a held link's page, under the tab it belongs to.
     @ObservationIgnored var fileOwner: (id: UUID, isPeek: Bool)
 
+    /// A tab brought back by Undo picks up numbering where it left off, so
+    /// it never reuses a revision (and a cached thumbnail) from before.
+    func continueSnapshotRevisions(from revision: Int) {
+        snapshotRevision = max(snapshotRevision, revision)
+    }
+
     /// The site's icon, shown above its card in the switcher. nil until found
     /// (or if the site's icon is a format iOS can't decode, e.g. SVG).
     private(set) var favicon: UIImage? {
@@ -98,6 +104,9 @@ final class Tab: Identifiable {
     /// What was already counted on this page: a page whose script retries a
     /// blocked request in a loop is still one blocked request.
     @ObservationIgnored private var countedBlockedURLs = Set<URL>()
+    /// Whether the page was last said to be on screen (`setOnScreen`), so a
+    /// new page in the same tab can be told too.
+    @ObservationIgnored private(set) var isOnScreen = false
 
     /// True when the loaded page appears to be in a language the user doesn't
     /// read (see `Translation`). Cleared when the next page starts arriving.
@@ -475,7 +484,9 @@ final class Tab: Identifiable {
     /// Starts navigation, retaining submitted search state or reconciling a later Google query.
     func load(_ url: URL, input: String? = nil, providerID: String? = nil) {
         guard !isClosed else { return }
-        let url = XNavigation.webURL(forSafariURL: url) ?? XNavigation.webURL(forPromotedLink: url) ?? url
+        let url = AppSettings.shared.keepsXInBrowser
+            ? XNavigation.webURL(forSafariURL: url) ?? XNavigation.webURL(forPromotedLink: url) ?? url
+            : url
         pageWillNavigate(to: url)
         if let input {
             searchProviderID = providerID
@@ -644,6 +655,8 @@ final class Tab: Identifiable {
         answerDialog(.cancel)
         restoreLoadTask?.cancel()
         metadataTask?.cancel()
+        sponsorTask?.cancel()
+        sponsorTaskVideoID = nil
         snapshotsStarted += 1
         scrollSnapshotTask?.cancel()
         controller?.detach()
@@ -699,6 +712,42 @@ final class Tab: Identifiable {
         webView?.evaluateJavaScript(YouTubeHeader.settingsScript(
             hidesOpenApp: settings.hidesOpenApp, showsTools: settings.showsHeaderTools
         ))
+    }
+
+    @ObservationIgnored private var sponsorTask: Task<Void, Never>?
+    @ObservationIgnored private var sponsorTaskVideoID: String?
+
+    /// The page reported its video. A video the page has no sponsor segments
+    /// for yet (a new one, or the page reloaded) gets them from SponsorBlock.
+    func playbackReported(_ state: PlaybackControl.State) {
+        playback = state
+        guard AppSettings.shared.showsSponsorSkip, state.isAvailable, let id = state.videoID,
+              SponsorBlock.isVideoID(id), state.sponsorsVideoID != id, sponsorTaskVideoID != id else { return }
+        sponsorTask?.cancel()
+        sponsorTaskVideoID = id
+        sponsorTask = Task { [weak self, isIncognito] in
+            // A failed lookup is tried a few more times while the video
+            // stays (and again on a later report after that).
+            var segments: [SponsorBlock.Segment]?
+            for delay in [0, 5, 20, 60] {
+                if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                guard !Task.isCancelled, self?.playback.videoID == id else { break }
+                segments = await SponsorBlock.segments(for: id, remembers: !isIncognito)
+                if segments != nil { break }
+            }
+            guard !Task.isCancelled, let self else { return }
+            sponsorTaskVideoID = nil
+            guard let segments, AppSettings.shared.showsSponsorSkip, playback.videoID == id else { return }
+            _ = try? await webView?.evaluateJavaScript(SponsorBlock.setScript(videoID: id, segments: segments))
+        }
+    }
+
+    /// The skip sponsors switch changed. Turning it on looks up the video
+    /// already playing (the page won't report again until something changes).
+    func sponsorSettingChanged() {
+        sponsorTask?.cancel()
+        sponsorTaskVideoID = nil
+        if AppSettings.shared.showsSponsorSkip { playbackReported(playback) }
     }
 
     func send(_ command: PlaybackControl.Command) {
@@ -757,6 +806,8 @@ final class Tab: Identifiable {
     func pageDidCommit() {
         hasCommittedPage = true
         playback = PlaybackControl.State()
+        sponsorTask?.cancel()
+        sponsorTaskVideoID = nil
         snapshotsStarted += 1
         scrollSnapshotTask?.cancel()
         loadError = nil
@@ -800,15 +851,27 @@ final class Tab: Identifiable {
         webView?.evaluateJavaScript(RedditPrompt.setScript(enabled: enabled))
     }
 
+    /// Applies the Keep X in Orca setting to a page that is already open.
+    func setKeepsXInBrowser(_ enabled: Bool) {
+        controller?.setKeepsXInBrowser(enabled)
+    }
+
     /// Applies the Shorts hiding setting to a page that is already open.
     func setHidesShorts(_ enabled: Bool) {
         webView?.evaluateJavaScript(ShortsFilter.setScript(enabled: enabled))
     }
 
     /// Tells the page whether it's on screen, so YouTube countdowns wait
-    /// while it isn't.
+    /// while it isn't, and Instagram videos only count while you see them.
     func setOnScreen(_ onScreen: Bool) {
+        isOnScreen = onScreen
         webView?.evaluateJavaScript(YouTubeSpeedBumps.onScreenScript(onScreen), in: nil, in: YouTubeSpeedBumps.world)
+        webView?.evaluateJavaScript(YouTubeSpeedBumps.onScreenScript(onScreen), in: nil, in: InstagramLimits.world)
+    }
+
+    /// Applies the Instagram settings and reel count to a page that is already open.
+    func setInstagram(_ settings: InstagramLimits.PageSettings?) {
+        webView?.evaluateJavaScript(InstagramLimits.setScript(settings), in: nil, in: InstagramLimits.world)
     }
 
     /// Applies the YouTube countdown settings to a page that is already open.
@@ -882,10 +945,12 @@ final class Tab: Identifiable {
         endRestoring()
         loadError = LoadError(
             message: nsError.localizedDescription,
-            failedURL: XNavigation.retryURL(
-                failed: nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
-                requested: requestedWebURL ?? url
-            ),
+            failedURL: AppSettings.shared.keepsXInBrowser
+                ? XNavigation.retryURL(
+                    failed: nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+                    requested: requestedWebURL ?? url
+                )
+                : nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
             symbol: nsError.domain == NSURLErrorDomain && [NSURLErrorNotConnectedToInternet,
                 NSURLErrorNetworkConnectionLost, NSURLErrorCannotConnectToHost,
                 NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(nsError.code)
