@@ -313,7 +313,8 @@ struct HistoryTitleTracker {
     /// The page at the current address was sent on to `url` without
     /// finishing (X's handoff to its app, reopened here).
     mutating func handOn(to url: URL) {
-        guard let current else { return }
+        // Only an X page is handed to X's app; another page that links there stays itself.
+        guard let current, XNavigation.isWebURL(current) else { return }
         if !handedOn.contains(current) { handedOn.append(current) }
         destination = url
     }

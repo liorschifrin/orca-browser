@@ -55,4 +55,13 @@ struct HistoryTitleTests {
         tracker.arrive(at: other)
         #expect(tracker.named("News") == [other])
     }
+
+    @Test func onlyXPagesAreHandedOn() {
+        var tracker = HistoryTitleTracker()
+        let news = URL(string: "https://example.com/news")!
+        tracker.arrive(at: news)
+        tracker.handOn(to: clean)
+        tracker.arrive(at: clean)
+        #expect(tracker.named("NASA on X: \"Liftoff\" / X") == [clean])
+    }
 }
