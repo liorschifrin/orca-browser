@@ -301,42 +301,45 @@ final class HistoryStore {
 }
 
 /// Follows one tab's visits so the page's title reaches every address that
-/// should carry it. A page that moves to another address before it names
-/// itself (a redirect, or X passing a post through another address) would
-/// otherwise leave the first address in History under a stand-in like "X".
+/// should carry it. When X hands a page to its app, the app catches it and
+/// reopens it here, sometimes under another address. The first address
+/// would otherwise stay in History under X's stand-in title, "X".
 struct HistoryTitleTracker {
-    /// An address left this soon after arriving, still unnamed, was passed
-    /// through rather than read.
-    static let passThroughWindow: TimeInterval = 10
-
     private(set) var current: URL?
-    private var arrived = Date.distantPast
-    private var isNamed = false
-    /// Addresses passed through on the way to `current`, waiting for its title.
-    private var passedThrough: [URL] = []
+    /// Addresses handed on to `destination`, waiting for its title.
+    private var handedOn: [URL] = []
+    private var destination: URL?
 
-    /// The tab is now at `url`. `title` is the one showing, if it's this
-    /// page's own; a new address still shows the previous page's.
-    mutating func arrive(at url: URL, title: String?, now: Date = .now) {
-        if let current, current != url, !isNamed,
-           now.timeIntervalSince(arrived) < Self.passThroughWindow {
-            if !passedThrough.contains(current) { passedThrough.append(current) }
+    /// The page at the current address was sent on to `url` without
+    /// finishing (X's handoff to its app, reopened here).
+    mutating func handOn(to url: URL) {
+        guard let current else { return }
+        if !handedOn.contains(current) { handedOn.append(current) }
+        destination = url
+    }
+
+    /// The tab is now at `url`. Anywhere but the expected destination means
+    /// the handoff was abandoned, so earlier addresses keep their own titles.
+    mutating func arrive(at url: URL) {
+        if let destination, XNavigation.destinationKey(destination) == XNavigation.destinationKey(url),
+           destination.host()?.lowercased() == url.host()?.lowercased() {
+            handedOn.removeAll { $0 == url }
         } else {
-            passedThrough = []
+            handedOn = []
+            destination = nil
         }
-        passedThrough.removeAll { $0 == url }
         current = url
-        arrived = now
-        isNamed = title.map { !Self.isStandIn($0, for: url) } ?? false
     }
 
     /// The page named itself `title`. Returns the addresses that take it.
     mutating func named(_ title: String) -> [URL] {
         guard let current else { return [] }
-        if Self.isStandIn(title, for: current) { return [current] }
-        isNamed = true
-        defer { passedThrough = [] }
-        return passedThrough + [current]
+        if handedOn.isEmpty || Self.isStandIn(title, for: current) { return [current] }
+        defer {
+            handedOn = []
+            destination = nil
+        }
+        return handedOn.filter { $0 != current } + [current]
     }
 
     /// Whether `title` only names the site, the way X shows "X" (or "(3) X")

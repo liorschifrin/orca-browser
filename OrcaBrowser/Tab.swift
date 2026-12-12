@@ -416,17 +416,23 @@ final class Tab: Identifiable {
     /// Tells the history about a new address or a new title for this one.
     /// A new address arrives with the *previous* page's title still showing,
     /// so it's recorded without one; the real title follows, and also goes to
-    /// any address the page passed through before naming itself.
+    /// an address X handed on to this one (see `historyHandsOn`).
     private func recordHistory(urlChanged: Bool, titleChanged: Bool) {
         guard !isIncognito, !isClosed, !isRestoring, loadError == nil, let url else { return }
         if urlChanged || historyTitles.current != url {
-            historyTitles.arrive(at: url, title: urlChanged ? nil : title)
+            historyTitles.arrive(at: url)
             HistoryStore.deferVisit(url, title: nil, isNew: true)
         } else if titleChanged, let title {
             for address in historyTitles.named(title) {
                 HistoryStore.deferVisit(address, title: title, isNew: false)
             }
         }
+    }
+
+    /// The page is being sent on to `url` before it finished (X handing it
+    /// to its app, reopened here); `url`'s title also names this address.
+    func historyHandsOn(to url: URL) {
+        historyTitles.handOn(to: url)
     }
 
     /// Scrolling makes the picture out of date; refresh it once the finger
