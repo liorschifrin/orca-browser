@@ -67,6 +67,16 @@ exit "${SHIP_CODE:-0}"
         self.assertEqual(self.queue.read()['items'][0]['state'], 'installed')
         self.assertIsNone(self.queue.read()['paused'])
 
+    def test_pause_says_what_stopped_the_build(self):
+        self.checkout('first')
+        for code, expected in (('5', 'Sign in'), ('6', 'phone'), ('1', 'ship-to-phone.log')):
+            with patch.dict('os.environ', {'SHIP_CODE': code}):
+                self.queue.next()
+            data = self.queue.read()
+            self.assertIn(expected, data['paused'])
+            self.assertEqual(data['items'][0]['detail'], data['paused'])
+            self.assertEqual(data['items'][0]['state'], 'ready')
+
     def test_full_slots_leave_work_ready_without_phone_attempt(self):
         self.checkout('first')
         with patch.dict('os.environ', {'CHECK_CODE': '3'}):
