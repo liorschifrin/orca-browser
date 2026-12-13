@@ -283,6 +283,10 @@ private struct SettingsPanelCard: View {
         case .request(let id):
             if let request = OpenAIRequestLog.shared.requests.first(where: { $0.id == id }) {
                 OpenAIRequestDetail(request: request)
+            } else {
+                // The log keeps the latest 500, so a new request can push this one out.
+                SettingsNote("This request is no longer in the history.")
+                    .padding(.vertical, 12)
             }
         case .debug:
             #if DEBUG
