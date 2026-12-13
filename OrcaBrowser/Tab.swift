@@ -60,7 +60,7 @@ final class Tab: Identifiable {
     /// covering a page that is still loaded underneath.
     var canGoBack: Bool { historyCanGoBack || loadError?.coversPage == true }
 
-    @ObservationIgnored private var lastRecordedURL: URL?
+    @ObservationIgnored private var historyTitles = HistoryTitleTracker()
 
     /// True until something has been loaded: a brand-new, empty tab.
     private(set) var isBlank = true
@@ -415,15 +415,24 @@ final class Tab: Identifiable {
 
     /// Tells the history about a new address or a new title for this one.
     /// A new address arrives with the *previous* page's title still showing,
-    /// so it's recorded without one; the real title follows.
+    /// so it's recorded without one; the real title follows, and also goes to
+    /// an address X handed on to this one (see `historyHandsOn`).
     private func recordHistory(urlChanged: Bool, titleChanged: Bool) {
         guard !isIncognito, !isClosed, !isRestoring, loadError == nil, let url else { return }
-        if urlChanged || lastRecordedURL != url {
-            lastRecordedURL = url
+        if urlChanged || historyTitles.current != url {
+            historyTitles.arrive(at: url)
             HistoryStore.deferVisit(url, title: nil, isNew: true)
         } else if titleChanged, let title {
-            HistoryStore.deferVisit(url, title: title, isNew: false)
+            for address in historyTitles.named(title) {
+                HistoryStore.deferVisit(address, title: title, isNew: false)
+            }
         }
+    }
+
+    /// The page is being sent on to `url` before it finished (X handing it
+    /// to its app, reopened here); `url`'s title also names this address.
+    func historyHandsOn(to url: URL) {
+        historyTitles.handOn(to: url)
     }
 
     /// Scrolling makes the picture out of date; refresh it once the finger
