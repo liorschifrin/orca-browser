@@ -260,6 +260,29 @@ enum LinkPress {
             }
             return null;
         };
+        // X opens a post from a tap anywhere on it, but the post itself isn't
+        // a link. Its own address is its first status link (the timestamp);
+        // a quoted post is an article inside it with its own.
+        const isX = /(^|\.)(x|twitter)\.com$/.test(location.hostname);
+        const controls = 'button, [role="button"], input, textarea, select, label, video, [contenteditable=""], [contenteditable="true"]';
+        const postFor = event => {
+            if (!isX) return null;
+            for (const node of event.composedPath()) {
+                if (!(node instanceof Element)) continue;
+                if (node.matches(controls)) return null;
+                if (node.tagName !== 'ARTICLE') continue;
+                for (const link of node.querySelectorAll('a[href]')) {
+                    if (link.closest('article') !== node) continue;
+                    if (/^\/[^/]+\/status\/\d+\/?$/.test(link.pathname)) return { area: node, href: link.href };
+                }
+                return null;
+            }
+            return null;
+        };
+        const targetFor = event => {
+            const link = linkFor(event);
+            return link ? { area: link, href: link.href } : postFor(event);
+        };
         const cancel = () => {
             clearTimeout(timer);
             timer = null;
@@ -284,11 +307,12 @@ enum LinkPress {
             cancel();
             opened = false;
             if (event.touches.length !== 1) return;
-            activeLink = linkFor(event);
-            if (!activeLink) return;
+            const target = targetFor(event);
+            if (!target) return;
+            activeLink = target.area;
             const touch = event.touches[0];
             start = { x: touch.clientX, y: touch.clientY };
-            const address = activeLink.href;
+            const address = target.href;
             timer = setTimeout(() => {
                 timer = null;
                 if (!activeLink?.isConnected) return;
@@ -319,14 +343,14 @@ enum LinkPress {
             opened = false;
         }, { capture: true, passive: true });
         document.addEventListener('click', event => {
-            if (Date.now() < suppressClickUntil && linkFor(event)) {
+            if (Date.now() < suppressClickUntil && targetFor(event)) {
                 event.preventDefault();
                 event.stopImmediatePropagation();
             }
         }, true);
         for (const type of ['dragstart', 'contextmenu']) {
             document.addEventListener(type, event => {
-                if (linkFor(event)) event.preventDefault();
+                if (targetFor(event)) event.preventDefault();
             }, true);
         }
         window.addEventListener('pagehide', cancel);
