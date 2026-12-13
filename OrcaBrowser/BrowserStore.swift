@@ -548,6 +548,12 @@ final class BrowserStore {
         }
     }
 
+    func applyKeepsXInBrowserSetting(_ enabled: Bool) {
+        for tab in liveTabs {
+            tab.setKeepsXInBrowser(enabled)
+        }
+    }
+
     /// Applies the YouTube top bar settings to every tab with a live page.
     func applyYouTubeSettings(_ settings: AppSettings) {
         for tab in liveTabs {

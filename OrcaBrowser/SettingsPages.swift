@@ -100,6 +100,8 @@ struct BlockingSettingsPage: View {
         SettingsGroup {
             SettingsToggle("Block Reddit app pop-up", isOn: $settings.blockRedditPrompt,
                            help: "The \"Get the best of Reddit in the app\" one that blocks the page.")
+            SettingsToggle("Keep X in Orca", isOn: $settings.keepsXInBrowser,
+                           help: "Stops x.com from sending you to the X app or Safari, and closes its \"Get the full app experience\" pop-up. To do this, Orca tells X it's Safari. Turn off to let X links open the X app.")
             SettingsToggle("Allow page dialogs", isOn: $settings.allowsPageDialogs,
                            help: "Alerts and questions from pages. When off, pages carry on as if you'd tapped Cancel. Single sites can be turned off in the site menu.")
             SettingsToggle("Archive button on articles", isOn: $settings.showsArchiveButton,

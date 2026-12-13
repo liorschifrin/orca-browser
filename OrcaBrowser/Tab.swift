@@ -153,10 +153,13 @@ final class Tab: Identifiable {
     struct LoadError {
         let message: String
         let failedURL: URL?
+        var symbol = "exclamationmark.triangle"
         /// The load failed before replacing the page, which is still there
         /// behind the error. Back and Reload return to it.
         var coversPage = false
     }
+
+    @ObservationIgnored private var requestedWebURL: URL?
 
     /// Back/forward list and scroll position, kept while the web view is gone.
     @ObservationIgnored private var savedInteractionState: Data?
@@ -481,6 +484,10 @@ final class Tab: Identifiable {
     /// Starts navigation, retaining submitted search state or reconciling a later Google query.
     func load(_ url: URL, input: String? = nil, providerID: String? = nil) {
         guard !isClosed else { return }
+        let url = AppSettings.shared.keepsXInBrowser
+            ? XNavigation.webURL(forSafariURL: url) ?? XNavigation.webURL(forPromotedLink: url) ?? url
+            : url
+        pageWillNavigate(to: url)
         if let input {
             searchProviderID = providerID
             searchText = providerID == nil ? (Destination.searchQuery(from: url) ?? input) : input
@@ -844,6 +851,11 @@ final class Tab: Identifiable {
         webView?.evaluateJavaScript(RedditPrompt.setScript(enabled: enabled))
     }
 
+    /// Applies the Keep X in Orca setting to a page that is already open.
+    func setKeepsXInBrowser(_ enabled: Bool) {
+        controller?.setKeepsXInBrowser(enabled)
+    }
+
     /// Applies the Shorts hiding setting to a page that is already open.
     func setHidesShorts(_ enabled: Bool) {
         webView?.evaluateJavaScript(ShortsFilter.setScript(enabled: enabled))
@@ -933,8 +945,23 @@ final class Tab: Identifiable {
         endRestoring()
         loadError = LoadError(
             message: nsError.localizedDescription,
-            failedURL: nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+            failedURL: AppSettings.shared.keepsXInBrowser
+                ? XNavigation.retryURL(
+                    failed: nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+                    requested: requestedWebURL ?? url
+                )
+                : nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+            symbol: nsError.domain == NSURLErrorDomain && [NSURLErrorNotConnectedToInternet,
+                NSURLErrorNetworkConnectionLost, NSURLErrorCannotConnectToHost,
+                NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(nsError.code)
+                ? "wifi.exclamationmark" : "exclamationmark.triangle",
             coversPage: beforeCommit && hasCommittedPage
         )
+    }
+
+    /// Keep a web destination for retry instead of an app URL from a redirect.
+    func pageWillNavigate(to url: URL) {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+        requestedWebURL = url
     }
 }
