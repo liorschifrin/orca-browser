@@ -37,6 +37,18 @@ final class SettingsPanelTests: XCTestCase {
         XCTAssertEqual(model.title, "Add site")
     }
 
+    func testPickingAnotherPageKeepsAHalfEditedSite() {
+        let model = SettingsPanelModel(defaults: defaults)
+        model.open(.search)
+        model.push(.searchSites)
+        model.edit(site, isNew: false)
+        model.siteDraft?.site.template = "https://example.com/new?q=%s"
+        model.close()
+        model.open(.voice)
+        XCTAssertTrue(model.isEditingSite)
+        XCTAssertEqual(model.siteDraft?.site.template, "https://example.com/new?q=%s")
+    }
+
     func testLeavingTheEditorForgetsTheDraft() {
         let model = SettingsPanelModel(defaults: defaults)
         model.push(.searchSites)

@@ -235,10 +235,9 @@ struct DataSettingsPage: View {
         SettingsGroup {
             SettingsToggle("Auto-archive tabs", isOn: $settings.autoArchiveTabs,
                            help: "Moves tabs you haven't opened for a while to the Archive, where you can reopen them. Your current tab stays.")
-            if settings.autoArchiveTabs {
-                SettingsStepper("After", value: $settings.autoArchiveDays, in: 1...365,
-                                unit: settings.autoArchiveDays == 1 ? " day" : " days")
-            }
+            // Shown while off too, so the wait can be set before archiving starts.
+            SettingsStepper("After", value: $settings.autoArchiveDays, in: 1...365,
+                            unit: settings.autoArchiveDays == 1 ? " day" : " days")
         }
         SettingsGroup {
             SettingsToggle("Save clipboard history", isOn: $settings.savesClipboardHistory,
@@ -352,28 +351,26 @@ struct OpenAISettingsPage: View {
 
     private var keyGroup: some View {
         SettingsGroup {
-            if hasAPIKey {
-                SettingsRow(title: "API key", help: "Kept in this iPhone's Keychain. OpenAI bills your own account.") {
-                    Label("Saved", systemImage: "checkmark")
-                        .foregroundStyle(.secondary)
-                }
-                SettingsClearRow(title: "Remove API key", options: [("Remove", removeAPIKey)])
-            } else {
-                SettingsField(title: "API key", help: "Kept in this iPhone's Keychain. OpenAI bills your own account.") {
-                    HStack(spacing: 8) {
-                        SecureField("OpenAI API key", text: $apiKey)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .submitLabel(.done)
-                            .onSubmit(saveAPIKey)
-                        if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Button("Save", action: saveAPIKey)
-                                .font(.subheadline.weight(.semibold))
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.tint)
-                        }
+            // A saved key is replaced by saving a new one, so it keeps
+            // working until the new one is in.
+            SettingsField(title: hasAPIKey ? "API key · Saved" : "API key",
+                          help: "Kept in this iPhone's Keychain. OpenAI bills your own account.") {
+                HStack(spacing: 8) {
+                    SecureField(hasAPIKey ? "Paste a new key to replace it" : "OpenAI API key", text: $apiKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .onSubmit(saveAPIKey)
+                    if !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button("Save", action: saveAPIKey)
+                            .font(.subheadline.weight(.semibold))
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.tint)
                     }
                 }
+            }
+            if hasAPIKey {
+                SettingsClearRow(title: "Remove API key", options: [("Remove", removeAPIKey)])
             }
             if let credentialError {
                 Text(credentialError)
