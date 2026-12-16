@@ -39,6 +39,8 @@ nonisolated private struct SavedSession: Codable, Sendable {
 ///     Tabs/<id>.png         the site's icon
 ///
 /// Blank tabs aren't saved; there's nothing in them to keep.
+/// A session.json that can't be read is moved aside with its folder, as
+/// `Tabs.unreadable-…`, rather than replaced.
 /// Closed and auto-archived tabs go to a second folder, ArchivedTabs, laid
 /// out the same way, with `archive.json` holding the list.
 @MainActor
@@ -57,11 +59,16 @@ enum TabPersistence {
         await withCheckedContinuation { continuation in
             queue.async {
                 var result = Startup()
-                if let data = try? Data(contentsOf: directory.appending(path: "session.json")),
-                   let session = try? JSONDecoder().decode(SavedSession.self, from: data) {
-                    result.tabs = session.tabs
-                    result.selectedID = session.selectedID
-                    result.splits = session.splits ?? []
+                let sessionFile = directory.appending(path: "session.json")
+                if FileManager.default.fileExists(atPath: sessionFile.path(percentEncoded: false)) {
+                    if let data = try? Data(contentsOf: sessionFile),
+                       let session = try? JSONDecoder().decode(SavedSession.self, from: data) {
+                        result.tabs = session.tabs
+                        result.selectedID = session.selectedID
+                        result.splits = session.splits ?? []
+                    } else {
+                        setAsideUnreadableSession()
+                    }
                 }
                 result.files = Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? [])
                 result.archived = migrateClosedTabs(into: TabArchive.shared.loadSettingAsideUnreadable())
@@ -102,6 +109,10 @@ enum TabPersistence {
     nonisolated(unsafe) private static var heldFiles: Set<UUID> = []
     /// Whether the latest session write failed. Only touched on `queue`.
     nonisolated(unsafe) private static var sessionWriteFailed = false
+    /// An unreadable session that couldn't be moved aside: it is never
+    /// replaced (so nothing is pruned) until the next launch tries again.
+    /// Only touched on `queue`.
+    nonisolated(unsafe) private static var sessionIsUnreadable = false
 
     /// One piece of disk work, prepared on the main thread and run on `queue`.
     nonisolated private enum Write: @unchecked Sendable {
@@ -274,7 +285,7 @@ enum TabPersistence {
         for write in writes {
             switch write {
             case .session(let session, let url):
-                sessionWriteFailed = !writeFile(try? JSONEncoder().encode(session), to: url)
+                sessionWriteFailed = sessionIsUnreadable || !writeFile(try? JSONEncoder().encode(session), to: url)
             case .data(let data, let url):
                 writeFile(data, to: url)
             case .jpeg(let image, let url):
@@ -311,6 +322,19 @@ enum TabPersistence {
         }
     }
     #endif
+
+    /// A session that can't be read starts the tabs afresh, but saving must
+    /// not replace it or prune the files it lists. The whole folder is
+    /// renamed out of the way (each time to a name of its own), so the next
+    /// save starts a new one.
+    nonisolated private static func setAsideUnreadableSession() {
+        let stamp = Int(Date.now.timeIntervalSince1970)
+        let aside = directory.deletingLastPathComponent()
+            .appending(path: "Tabs.unreadable-\(stamp)-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        if (try? FileManager.default.moveItem(at: directory, to: aside)) == nil {
+            sessionIsUnreadable = true
+        }
+    }
 
     // MARK: - Archived tabs
 
