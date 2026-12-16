@@ -261,21 +261,32 @@ enum LinkPress {
             return null;
         };
         // X opens a post from a tap anywhere on it, but the post itself isn't
-        // a link. Its own address is its first status link (the timestamp);
-        // a quoted post is an article inside it with its own.
+        // a link. A quoted post is a role="link" card whose data-href is its
+        // address; otherwise the post's address is the first status link
+        // (the timestamp) in its article that isn't inside a quoted card.
         const isX = /(^|\\.)(x|twitter)\\.com$/.test(location.hostname);
+        const statusPath = /^\\/[^/]+\\/status\\/\\d+\\/?$/;
+        const quoteCard = '[role="link"][data-href]';
         const controls = 'button, [role="button"], input, textarea, select, label, video, [contenteditable=""], [contenteditable="true"]';
         const postFor = event => {
             if (!isX) return null;
             for (const node of event.composedPath()) {
                 if (!(node instanceof Element)) continue;
                 if (node.matches(controls)) return null;
+                if (node.matches(quoteCard)) {
+                    let url = null;
+                    try { url = new URL(node.getAttribute('data-href'), location.href); } catch {}
+                    if (url && /^https?:$/.test(url.protocol) && statusPath.test(url.pathname)) {
+                        return { area: node, href: url.href };
+                    }
+                }
                 if (node.tagName !== 'ARTICLE') continue;
                 for (const link of node.querySelectorAll('a[href]')) {
-                    if (link.closest('article') !== node) continue;
-                    if (/^\\/[^/]+\\/status\\/\\d+\\/?$/.test(link.pathname)) return { area: node, href: link.href };
+                    if (link.closest(`article, ${quoteCard}`) !== node) continue;
+                    if (statusPath.test(link.pathname)) return { area: node, href: link.href };
                 }
-                return null;
+                // A quoted post's text can sit in an article of its own inside
+                // the card; keep walking up to the card.
             }
             return null;
         };
@@ -283,11 +294,17 @@ enum LinkPress {
             const link = linkFor(event);
             return link ? { area: link, href: link.href } : postFor(event);
         };
+        const clearSelectionIn = area => {
+            const selection = window.getSelection();
+            if (area && selection && (area.contains(selection.anchorNode) ||
+                area.contains(selection.focusNode))) selection.removeAllRanges();
+        };
         const cancel = () => {
             clearTimeout(timer);
             timer = null;
             start = null;
             activeLink = null;
+            document.documentElement?.classList.remove('orca-link-held');
         };
         const installStyle = () => {
             const style = document.createElement('style');
@@ -297,6 +314,11 @@ enum LinkPress {
                 -webkit-user-select: none !important;
                 user-select: none !important;
                 -webkit-tap-highlight-color: transparent !important;
+            }
+            html.orca-link-held, html.orca-link-held * {
+                -webkit-touch-callout: none !important;
+                -webkit-user-select: none !important;
+                user-select: none !important;
             }`;
             (document.head || document.documentElement).appendChild(style);
         };
@@ -317,9 +339,10 @@ enum LinkPress {
                 timer = null;
                 if (!activeLink?.isConnected) return;
                 opened = true;
-                const selection = window.getSelection();
-                if (selection && (activeLink.contains(selection.anchorNode) ||
-                    activeLink.contains(selection.focusNode))) selection.removeAllRanges();
+                // Text under a held post isn't a link, so keep WebKit's own
+                // long-press text selection from starting behind the peek.
+                document.documentElement.classList.add('orca-link-held');
+                clearSelectionIn(activeLink);
                 suppressClickUntil = Date.now() + 1500;
                 window.webkit.messageHandlers.orcaLinkPreview.postMessage(address);
             }, 250);
@@ -334,14 +357,19 @@ enum LinkPress {
             if (opened) {
                 event.preventDefault();
                 suppressClickUntil = Date.now() + 750;
+                clearSelectionIn(activeLink);
             }
             cancel();
             opened = false;
         }, { capture: true, passive: false });
         document.addEventListener('touchcancel', () => {
+            if (opened) clearSelectionIn(activeLink);
             cancel();
             opened = false;
         }, { capture: true, passive: true });
+        document.addEventListener('selectstart', event => {
+            if (opened) event.preventDefault();
+        }, true);
         document.addEventListener('click', event => {
             if (Date.now() < suppressClickUntil && targetFor(event)) {
                 event.preventDefault();
