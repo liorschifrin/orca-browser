@@ -314,7 +314,36 @@ struct TabSessionSafetyTests {
             #expect(store.recentlyClosed.isEmpty)
         }
     }
+
+    @Test func undoWhileRestoringBringsBackTheTabClosedBeforeTheTap() async throws {
+        try await isolated { _ in
+            let store = BrowserStore()
+            store.open("https://example.com/closed-then-undone")
+            let a = try #require(store.selectedTab)
+            store.open("https://example.com/closed-after-undo")
+            let b = try #require(store.selectedTab)
+            store.open("https://example.com/stays-open-while-restoring")
+            defer {
+                store.save()
+                for tab in store.tabs { tab.teardown() }
+            }
+            store.close(a)
+            var undone = false
+            store.undoClose { undone = true }
+            store.close(b)
+            #expect(store.recentlyClosed == [b.id])
+
+            await store.restoreSession()
+            await TabPersistence.waitForDiskForTesting()
+            #expect(undone)
+            #expect(store.tabs.contains { $0.id == a.id })
+            #expect(!store.tabs.contains { $0.id == b.id })
+            #expect(store.archivedTabs.contains { $0.id == b.id })
+            #expect(store.recentlyClosed == [b.id])
+        }
+    }
 }
+
 
 /// Counts down on the disk queue only.
 private final class Countdown: @unchecked Sendable {

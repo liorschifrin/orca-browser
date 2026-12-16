@@ -332,41 +332,68 @@ final class BrowserStore {
     /// Two pages closed together as a split come back together.
     func undoClose(then finish: @escaping @MainActor () -> Void = {}) {
         guard space == .normal else { return finish() }
+        let count = lastTwoClosedAreASplit ? 2 : 1
         if isRestoringSession {
+            // The archive isn't loaded yet. The tabs this tap brings back
+            // are taken now, so later closes and the offer running out
+            // can't change them, and come back once it is.
+            let taken = recentlyClosed.suffix(count).reversed().map {
+                (id: $0, revision: closedPictureRevisions.removeValue(forKey: $0))
+            }
+            guard !taken.isEmpty else { return finish() }
+            recentlyClosed.removeLast(taken.count)
+            if recentlyClosed.isEmpty { undoExpiry?.cancel() }
             undosWhileRestoring.append { [weak self] in
                 guard let self else { return finish() }
-                undoClose(then: finish)
+                for (index, closed) in taken.enumerated() {
+                    let done = index == taken.count - 1 ? finish : {}
+                    if !bringBackClosed(closed.id, snapshotRevision: closed.revision, then: done) { done() }
+                }
             }
             return
         }
-        if recentlyClosed.count > 1, let last = recentlyClosed.last,
-           splits.contains(where: { $0.contains(last) && $0.contains(recentlyClosed[recentlyClosed.count - 2]) }) {
-            undoLastClose {}
-        }
+        if count == 2 { undoLastClose {} }
         undoLastClose(then: finish)
+    }
+
+    /// Two pages closed together as a split, closed last.
+    private var lastTwoClosedAreASplit: Bool {
+        guard recentlyClosed.count > 1, let last = recentlyClosed.last else { return false }
+        let before = recentlyClosed[recentlyClosed.count - 2]
+        return splits.contains { $0.contains(last) && $0.contains(before) }
     }
 
     private func undoLastClose(then finish: @escaping @MainActor () -> Void) {
         while let id = recentlyClosed.popLast() {
-            guard let entry = archivedTabs.first(where: { $0.id == id }) else { continue }
+            guard archivedTabs.contains(where: { $0.id == id }) else { continue }
             let revision = closedPictureRevisions.removeValue(forKey: id)
             if recentlyClosed.isEmpty { undoExpiry?.cancel() }
-            TabPersistence.restoreArchivedInBackground(entry, snapshotRevision: revision) { [weak self] tab in
-                if let self {
-                    if let tab {
-                        self.bringBack(tab, from: entry)
-                    } else if self.archivedTabs.contains(where: { $0.id == id }) {
-                        // Its files couldn't be copied back: offer Undo again.
-                        self.closedForUndo(id)
-                        if let revision { self.closedPictureRevisions[id] = revision }
-                    }
-                }
-                finish()
-            }
+            bringBackClosed(id, snapshotRevision: revision, then: finish)
             return
         }
         undoExpiry?.cancel()
         finish()
+    }
+
+    /// Brings a closed tab back from the archive; false if it isn't there.
+    @discardableResult
+    private func bringBackClosed(
+        _ id: ArchivedTab.ID, snapshotRevision revision: Int?, then finish: @escaping @MainActor () -> Void
+    ) -> Bool {
+        guard let entry = archivedTabs.first(where: { $0.id == id }) else { return false }
+        TabPersistence.restoreArchivedInBackground(entry, snapshotRevision: revision) { [weak self] tab in
+            if let self {
+                if let tab {
+                    self.bringBack(tab, from: entry)
+                } else if self.archivedTabs.contains(where: { $0.id == id }) {
+                    // Its files couldn't be copied back: offer Undo again.
+                    self.closedForUndo(id)
+                    if let revision { self.closedPictureRevisions[id] = revision }
+                }
+            }
+            finish()
+        }
+        return true
     }
 
     /// Puts an undone tab back, unless the archive let go of it meanwhile.
