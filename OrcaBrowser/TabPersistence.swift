@@ -103,6 +103,15 @@ enum TabPersistence {
         var splits: [TabSplit] = []
         var files: Set<String> = []
         var archived: [ArchivedTab] = []
+        /// Something couldn't be read just now; see `retryUnreadable`.
+        var retryNeeded = false
+    }
+
+    /// What a retry could read of what was unreadable at launch.
+    nonisolated struct Recovery: Sendable {
+        /// The session, its tabs and files; nil if it still can't be read.
+        var session: Startup?
+        var stillUnreadable = false
     }
 
     static func loadStartup() async -> Startup {
@@ -111,7 +120,7 @@ enum TabPersistence {
                 var result = Startup()
                 let sessionFile = directory.appending(path: "session.json")
                 // Each launch tries an unreadable session again.
-                sessionIsUnreadable = false
+                sessionBlock = nil
                 archiveList = nil
                 keptInArchive = []
                 switch DiskRead(sessionFile) {
@@ -127,8 +136,9 @@ enum TabPersistence {
                     }
                 case .failed:
                     // Not readable just now (its data protected, a disk
-                    // error): left exactly as it is for the next launch.
-                    sessionIsUnreadable = true
+                    // error): left exactly as it is until a retry reads it.
+                    sessionBlock = .readFailed
+                    result.retryNeeded = true
                 }
                 result.files = Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? [])
                 result.archived = migrateClosedTabs(into: TabArchive.shared.loadSettingAsideUnreadable())
@@ -169,11 +179,12 @@ enum TabPersistence {
     nonisolated(unsafe) private static var heldFiles: Set<UUID> = []
     /// Whether the latest session write failed. Only touched on `queue`.
     nonisolated(unsafe) private static var sessionWriteFailed = false
-    /// A session that couldn't be read, or couldn't be moved aside: it is
-    /// never replaced (so nothing is pruned) until the next launch tries
-    /// again.
+    /// A session on disk that mustn't be replaced (so nothing is pruned):
+    /// one that couldn't be read, until a retry does, or a corrupt one that
+    /// couldn't be moved aside, until the next launch tries again.
     /// Only touched on `queue`.
-    nonisolated(unsafe) private static var sessionIsUnreadable = false
+    nonisolated(unsafe) private static var sessionBlock: SessionBlock?
+    nonisolated private enum SessionBlock { case readFailed, notMovedAside }
     /// The archive list as the app last gave it. Only touched on `queue`.
     nonisolated(unsafe) private static var archiveList: [ArchivedTab]?
     /// Tabs reopened from the archive (by Undo or from the Archive) while
@@ -365,7 +376,7 @@ enum TabPersistence {
         for write in writes {
             switch write {
             case .session(let session, let url):
-                sessionWriteFailed = sessionIsUnreadable || !writeFile(try? JSONEncoder().encode(session), to: url)
+                sessionWriteFailed = sessionBlock != nil || !writeFile(try? JSONEncoder().encode(session), to: url)
             case .state(let data, let url, let owner, let isPeek):
                 if !writeFile(data, to: url) { unwrittenStates.append((owner, isPeek, data)) }
             case .jpeg(let image, let url):
@@ -402,7 +413,7 @@ enum TabPersistence {
         queue.sync {
             StorageRoot.testing = root
             sessionWriteFailed = false
-            sessionIsUnreadable = false
+            sessionBlock = nil
             heldFiles = []
             archiveList = nil
             keptInArchive = []
@@ -427,8 +438,50 @@ enum TabPersistence {
         let aside = directory.deletingLastPathComponent()
             .appending(path: "Tabs.unreadable-\(stamp)-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
         if StorageRoot.fails(.move, directory) || (try? FileManager.default.moveItem(at: directory, to: aside)) == nil {
-            sessionIsUnreadable = true
+            sessionBlock = .notMovedAside
         }
+    }
+
+    /// Reads again what couldn't be read at launch. The session stays
+    /// unwritten until `resumeSessionSaving`, once its tabs have joined the
+    /// open ones.
+    static func retryUnreadable() async -> Recovery {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                var recovery = Recovery()
+                if sessionBlock == .readFailed {
+                    switch DiskRead(directory.appending(path: "session.json")) {
+                    case .missing:
+                        recovery.session = Startup()
+                    case .data(let data):
+                        if let session = try? JSONDecoder().decode(SavedSession.self, from: data) {
+                            var read = Startup()
+                            read.tabs = session.tabs
+                            read.selectedID = session.selectedID
+                            read.splits = session.splits ?? []
+                            recovery.session = read
+                        } else {
+                            // Corrupt after all. Its folder now holds the new
+                            // tabs' files too, so it is left for the next
+                            // launch to set aside.
+                            sessionBlock = .notMovedAside
+                        }
+                    case .failed:
+                        break
+                    }
+                    recovery.session?.files = Set((try? FileManager.default.contentsOfDirectory(
+                        atPath: directory.path(percentEncoded: false))) ?? [])
+                }
+                recovery.stillUnreadable = sessionBlock == .readFailed && recovery.session == nil
+                continuation.resume(returning: recovery)
+            }
+        }
+    }
+
+    /// The recovered tabs are among the open ones: the next save may
+    /// replace the session.
+    static func resumeSessionSaving() {
+        queue.async { if sessionBlock == .readFailed { sessionBlock = nil } }
     }
 
     // MARK: - Archived tabs

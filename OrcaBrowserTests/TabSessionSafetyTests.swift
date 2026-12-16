@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import Testing
 @testable import OrcaBrowser
 
@@ -413,10 +414,82 @@ struct TabSessionSafetyTests {
             #expect(storage.read(stateName) == Data("current".utf8))
         }
     }
+
+    /// A saved session with one tab and its history, which the store about
+    /// to launch can't read.
+    private func unreadableSavedSession(_ storage: Storage) async throws -> UUID {
+        let old = tab("saved-before-launch")
+        TabPersistence.save(tabs: [old], selectedID: old.id)
+        await TabPersistence.waitForDiskForTesting()
+        old.teardown()
+        try Data("old history".utf8).write(to: storage.tabs.appending(path: "\(old.id.uuidString).state"))
+        TabPersistence.injectFaultsForTesting { $0 == .read && $1.lastPathComponent == "session.json" }
+        return old.id
+    }
+
+    @Test func tabsUnreadableAtLaunchJoinTabsOpenedSinceOnceReadable() async throws {
+        try await isolated { storage in
+            let oldID = try await unreadableSavedSession(storage)
+            let original = try #require(storage.read("session.json"))
+            let store = BrowserStore()
+            await store.restoreSession()
+            defer {
+                store.save()
+                for tab in store.tabs { tab.teardown() }
+            }
+            #expect(!store.tabs.contains { $0.id == oldID })
+            store.open("https://example.com/opened-while-unreadable")
+            let new = try #require(store.selectedTab)
+            store.save()
+            await TabPersistence.waitForDiskForTesting()
+            // Untouched until it can be read.
+            #expect(storage.read("session.json") == original)
+            #expect(storage.read("\(oldID.uuidString).state") == Data("old history".utf8))
+
+            // Still unreadable: nothing changes.
+            await store.retryUnreadableStorage()
+            #expect(!store.tabs.contains { $0.id == oldID })
+
+            TabPersistence.injectFaultsForTesting(nil)
+            await store.retryUnreadableStorage()
+            await TabPersistence.waitForDiskForTesting()
+            #expect(store.tabs.contains { $0.id == oldID })
+            #expect(store.tabs.contains { $0.id == new.id })
+            // The page in use stays current.
+            #expect(store.selectedTabID == new.id)
+            let saved = await TabPersistence.loadStartup()
+            #expect(Set(saved.tabs.map(\.id)) == [oldID, new.id])
+            #expect(storage.read("\(oldID.uuidString).state") == Data("old history".utf8))
+        }
+    }
+
+    @Test func becomingReadableRetriesTheSessionByItself() async throws {
+        try await isolated { storage in
+            let oldID = try await unreadableSavedSession(storage)
+            let store = BrowserStore()
+            await store.restoreSession()
+            defer {
+                store.save()
+                for tab in store.tabs { tab.teardown() }
+            }
+            #expect(store.tabs.allSatisfy { $0.isBlank })
+
+            TabPersistence.injectFaultsForTesting(nil)
+            NotificationCenter.default.post(name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
+            var waited = 0
+            while waited < 100, !store.tabs.map(\.id).contains(oldID) {
+                try await Task.sleep(for: .milliseconds(20))
+                waited += 1
+            }
+            // Nothing was opened meanwhile, so it is the current tab again.
+            #expect(store.tabs.map(\.id) == [oldID])
+            #expect(store.selectedTabID == oldID)
+        }
+    }
 }
 
 
 /// Counts down on the disk queue only.
-private final class Countdown: @unchecked Sendable {
+private nonisolated final class Countdown: @unchecked Sendable {
     var remaining = 1
 }

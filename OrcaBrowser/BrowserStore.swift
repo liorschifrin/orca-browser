@@ -100,6 +100,12 @@ final class BrowserStore {
 
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var restoreObserver: NSObjectProtocol?
+    @ObservationIgnored private var retryObservers: [NSObjectProtocol] = []
+    /// The blank tab the app started with, which restored tabs replace.
+    @ObservationIgnored private var initialTabID: Tab.ID?
+    /// Saved tabs that couldn't be read at launch, to be read again.
+    @ObservationIgnored private var storageNeedsRetry = false
+    @ObservationIgnored private var isRetryingStorage = false
     private(set) var isRestoringSession = true
     @ObservationIgnored private var hasStartedRestoring = false
     /// Tabs closed before the archive was loaded. They are filed in it once
@@ -120,6 +126,17 @@ final class BrowserStore {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.pictureInPictureRestoreTapped() }
         }
+        // Saved tabs unreadable at launch (before the first unlock, say)
+        // are read again once they may be.
+        retryObservers = [UIApplication.protectedDataDidBecomeAvailableNotification, UIApplication.didBecomeActiveNotification]
+            .map { name in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, self.storageNeedsRetry else { return }
+                        Task { await self.retryUnreadableStorage() }
+                    }
+                }
+            }
     }
 
     func restoreSession() async {
@@ -128,7 +145,9 @@ final class BrowserStore {
         let interval = PerformanceTrace.signposter.beginInterval("Session restoration")
         defer { PerformanceTrace.signposter.endInterval("Session restoration", interval) }
         let initialID = normalSelectedID
+        initialTabID = initialID
         let saved = await TabPersistence.loadStartup()
+        storageNeedsRetry = saved.retryNeeded
         var restored: [Tab] = []
         for record in saved.tabs {
             restored.append(TabPersistence.restoreRecord(record, files: saved.files))
@@ -152,6 +171,32 @@ final class BrowserStore {
         // The shell and metadata get a turn to render before WebKit starts.
         await Task.yield()
         if space == .normal, let current = selectedTab, !current.isBlank {
+            current.activate()
+            current.peek?.tab.activate()
+            splitPartner?.activate()
+        }
+    }
+
+    /// Reads again saved tabs that couldn't be read at launch. Those it
+    /// can read join the tabs opened since, behind them, as at launch; only
+    /// then is the session saved again.
+    func retryUnreadableStorage() async {
+        guard storageNeedsRetry, !isRestoringSession, !isRetryingStorage else { return }
+        isRetryingStorage = true
+        defer { isRetryingStorage = false }
+        let recovery = await TabPersistence.retryUnreadable()
+        storageNeedsRetry = recovery.stillUnreadable
+        guard let session = recovery.session else { return }
+        let known = Set(archivedTabs.map(\.id) + normalTabs.map(\.id))
+        let restored = session.tabs.filter { !known.contains($0.id) }
+            .map { TabPersistence.restoreRecord($0, files: session.files) }
+        applyRestoredTabs(restored, selectedID: session.selectedID, initialID: initialTabID ?? normalSelectedID)
+        normalSplits += session.splits.filter { split in
+            !normalSplits.contains { $0.contains(split.top) || $0.contains(split.bottom) }
+        }
+        TabPersistence.resumeSessionSaving()
+        save()
+        if space == .normal, InteractionBudget.shared.isForeground, let current = selectedTab, !current.isBlank {
             current.activate()
             current.peek?.tab.activate()
             splitPartner?.activate()
