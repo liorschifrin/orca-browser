@@ -701,6 +701,8 @@ final class Tab: Identifiable {
         controller?.detach()
         controller = nil
         webView = nil
+        // The video went with the page, and its window can't report closing.
+        isInPictureInPicture = false
     }
 
     // MARK: - Page events (from the controller)
