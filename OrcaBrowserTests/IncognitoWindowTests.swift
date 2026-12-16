@@ -176,6 +176,107 @@ struct IncognitoWindowTests {
         #expect(store.tabs.allSatisfy { $0.isInIncognitoWindow })
     }
 
+    // MARK: Submitting a search as the window locks
+
+    private let secret = SearchSubmission(text: "private-secret", url: URL(string: "about:blank#private-secret")!)
+
+    /// Nothing of the private submission reached the normal tabs.
+    private func expectNormalTabsUntouched(_ store: BrowserStore, normal: Tab, input: String, isBlank: Bool) {
+        #expect(store.space == .normal)
+        #expect(store.tabs.map(\.id) == [normal.id])
+        #expect(store.selectedTab?.id == normal.id)
+        #expect(normal.searchText == input)
+        #expect(normal.isBlank == isBlank)
+        #expect(!store.tabs.contains { $0.isIncognito || $0.searchText.contains("private-secret") })
+    }
+
+    @Test func anEditSubmittedAsTheWindowLocksIsDropped() async throws {
+        let store = BrowserStore()
+        let normal = try #require(store.selectedTab)
+        let normalInput = normal.searchText
+        let normalBlank = normal.isBlank
+        _ = store.enterIncognito()
+        defer { store.closeIncognito() }
+        let page = try #require(store.selectedTab)
+        openPage(in: page)
+        let origin = store.submissionOrigin(replacing: true)
+        // Backgrounding locks the window before the submission is applied.
+        store.leaveIncognito()
+        #expect(!store.apply(secret, from: origin, isIncognito: true, splitsWith: nil))
+        expectNormalTabsUntouched(store, normal: normal, input: normalInput, isBlank: normalBlank)
+        #expect(page.searchText == "private")
+        #expect(store.incognitoWindow?.tabs.count == 1)
+    }
+
+    @Test func aNewTabSubmittedAsTheWindowLocksIsDropped() async throws {
+        let store = BrowserStore()
+        let normal = try #require(store.selectedTab)
+        let normalInput = normal.searchText
+        let normalBlank = normal.isBlank
+        _ = store.enterIncognito()
+        defer { store.closeIncognito() }
+        openPage(in: try #require(store.selectedTab))
+        let origin = store.submissionOrigin(replacing: false)
+        store.leaveIncognito()
+        #expect(!store.apply(secret, from: origin, isIncognito: true, splitsWith: nil))
+        expectNormalTabsUntouched(store, normal: normal, input: normalInput, isBlank: normalBlank)
+        #expect(store.incognitoWindow?.tabs.count == 1)
+    }
+
+    @Test func aSubmissionFromAClosedWindowIsDroppedInANewOne() async throws {
+        let store = BrowserStore()
+        _ = store.enterIncognito()
+        openPage(in: try #require(store.selectedTab))
+        let origin = store.submissionOrigin(replacing: false)
+        store.closeIncognito()
+        _ = store.enterIncognito()
+        defer { store.closeIncognito() }
+        #expect(!store.apply(secret, from: origin, isIncognito: true, splitsWith: nil))
+        #expect(store.tabs.count == 1)
+        #expect(store.selectedTab?.isBlank == true)
+    }
+
+    @Test func anUninterruptedEditReplacesThePageInEitherSpace() async throws {
+        let store = BrowserStore()
+        let normal = try #require(store.selectedTab)
+        let normalCount = store.tabs.count
+        let edit = SearchSubmission(text: "edited", url: URL(string: "about:blank#edited")!)
+        #expect(store.apply(edit, from: store.submissionOrigin(replacing: true), isIncognito: false, splitsWith: nil))
+        #expect(store.tabs.count == normalCount)
+        #expect(store.selectedTab?.id == normal.id)
+        #expect(normal.searchText == "edited")
+        #expect(!normal.isBlank)
+
+        _ = store.enterIncognito()
+        defer { store.closeIncognito() }
+        let page = try #require(store.selectedTab)
+        openPage(in: page)
+        #expect(store.apply(secret, from: store.submissionOrigin(replacing: true), isIncognito: true, splitsWith: nil))
+        #expect(store.tabs.map(\.id) == [page.id])
+        #expect(page.searchText == "private-secret")
+        store.leaveIncognito()
+        #expect(normal.searchText == "edited")
+    }
+
+    @Test func anUninterruptedNewTabSubmissionOpensInEitherSpace() async throws {
+        let store = BrowserStore()
+        openPage(in: try #require(store.selectedTab))
+        let normalCount = store.tabs.count
+        let search = SearchSubmission(text: "new", url: URL(string: "about:blank#new")!)
+        #expect(store.apply(search, from: store.submissionOrigin(replacing: false), isIncognito: false, splitsWith: nil))
+        #expect(store.tabs.count == normalCount + 1)
+        #expect(store.selectedTab?.searchText == "new")
+        #expect(store.selectedTab?.isIncognito == false)
+
+        _ = store.enterIncognito()
+        defer { store.closeIncognito() }
+        openPage(in: try #require(store.selectedTab))
+        #expect(store.apply(secret, from: store.submissionOrigin(replacing: false), isIncognito: true, splitsWith: nil))
+        #expect(store.tabs.count == 2)
+        #expect(store.selectedTab?.searchText == "private-secret")
+        #expect(store.tabs.allSatisfy { $0.isInIncognitoWindow })
+    }
+
     @Test func clipboardIsClearedOnlyIfSomethingWasCopiedInside() throws {
         let pasteboard = UIPasteboard(name: UIPasteboard.Name("orca-incognito-test"), create: true)!
         defer { UIPasteboard.remove(withName: UIPasteboard.Name("orca-incognito-test")) }

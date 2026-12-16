@@ -452,6 +452,44 @@ final class BrowserStore {
         scheduleSave()
     }
 
+    /// Where a search was submitted: the space and incognito window being
+    /// shown, and the tab it replaces, if any. Opening the result waits a
+    /// moment for the search field to close, and the window can lock in
+    /// between, so `apply(_:from:isIncognito:splitsWith:)` checks it again.
+    struct SubmissionOrigin {
+        fileprivate let space: Space
+        fileprivate let window: IncognitoWindow?
+        let replacing: Tab?
+    }
+
+    func submissionOrigin(replacing: Bool) -> SubmissionOrigin {
+        SubmissionOrigin(
+            space: space,
+            window: space == .incognito ? incognitoWindow : nil,
+            replacing: replacing ? selectedTab : nil
+        )
+    }
+
+    /// Opens a search submitted from `origin`: in the tab it replaces, or else
+    /// in a new tab. Dropped if the shown space or window has changed since
+    /// (the incognito window locked or closed) or the tab to replace is gone,
+    /// so a private search never lands among the normal tabs.
+    @discardableResult
+    func apply(_ submission: SearchSubmission, from origin: SubmissionOrigin, isIncognito: Bool, splitsWith: Tab?) -> Bool {
+        guard space == origin.space,
+              origin.window === (space == .incognito ? incognitoWindow : nil) else { return false }
+        if let tab = origin.replacing {
+            guard tabs.contains(where: { $0 === tab }) else { return false }
+            if let url = submission.resolvedURL {
+                tab.load(url, input: submission.text, providerID: submission.providerID)
+                return true
+            }
+        }
+        open(submission, isIncognito: isIncognito)
+        if let splitsWith { pairWithCurrent(splitsWith) }
+        return true
+    }
+
     /// Starts a private search without copying the previous tab's address.
     func newIncognitoTab() {
         let tab = makeTab(isIncognito: true)

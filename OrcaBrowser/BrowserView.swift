@@ -184,15 +184,11 @@ struct BrowserView: View {
                     let replacing = editingURL != nil || (replaceGoogleSearchOnSubmit
                         && store.selectedTab?.isIncognito == isIncognito)
                     let splitsWith = searchOpensInSplit ? store.selectedTab : nil
+                    let origin = store.submissionOrigin(replacing: replacing)
                     closeSearch()
                     Task {
-                        if replacing, let tab = store.selectedTab,
-                           let url = submission.resolvedURL {
-                            tab.load(url, input: submission.text, providerID: submission.providerID)
-                        } else {
-                            store.open(submission, isIncognito: isIncognito)
-                            if let splitsWith { store.pairWithCurrent(splitsWith) }
-                        }
+                        // Leaving the app may lock the incognito window first.
+                        guard store.apply(submission, from: origin, isIncognito: isIncognito, splitsWith: splitsWith) else { return }
                         closeSwitcher()
                     }
                 },
