@@ -18,7 +18,7 @@ struct WebViewHost: UIViewRepresentable {
     var onPreviewLink: ((URL) -> Void)?
     var onVisible: (() -> Void)?
     /// A finger came down on the page. Nothing about the touch changes.
-    var onTouch: (() -> Void)?
+    var onTouch: ((CGPoint) -> Void)?
     /// The page on screen got a new size, as when a split is resized.
     var onResize: (() -> Void)?
 
@@ -50,10 +50,10 @@ struct WebViewHost: UIViewRepresentable {
 class WebViewContainer: UIView {
     private weak var given: WKWebView?
     var onPreviewLink: ((URL) -> Void)?
-    var onTouch: (() -> Void)? {
+    var onTouch: ((CGPoint) -> Void)? {
         didSet {
             guard onTouch != nil, touchObserver == nil else { return }
-            let observer = OutsideTouchCloser.Observer { [weak self] _ in self?.onTouch?() }
+            let observer = OutsideTouchCloser.Observer { [weak self] point in self?.onTouch?(point) }
             addGestureRecognizer(observer)
             touchObserver = observer
         }
@@ -449,7 +449,7 @@ struct LinkPreview: View {
     let onDismiss: () -> Void
     @State private var isVisible: Bool
     @State private var isClosing = false
-    @State private var heldLink: URL?
+    @State private var linkMenu = HoldMenu()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
@@ -492,18 +492,7 @@ struct LinkPreview: View {
                     address: currentURL, tab: previewTab, layout: layout,
                     page: ZStack {
                         Color(uiColor: .systemBackground)
-                        PreviewPageHost(tab: previewTab, url: url) { heldLink = $0 }
-                            .confirmationDialog("Link", isPresented: Binding(
-                                get: { heldLink != nil },
-                                set: { if !$0 { heldLink = nil } }
-                            ), presenting: heldLink) { link in
-                                Button("Open in New Tab") { onOpenLink(link, false) }
-                                Button("Open in Background Tab") { onOpenLink(link, true) }
-                                Button("Copy Link") { ClipboardCache.shared.copy(link) }
-                                Button("Cancel", role: .cancel) {}
-                            } message: { link in
-                                Text(link.absoluteString)
-                            }
+                        PreviewPageHost(tab: previewTab, url: url, onPreviewLink: showLinkMenu)
                         if previewTab.isRestoring, let image = previewTab.snapshot {
                             Image(uiImage: image)
                                 .resizable()
@@ -533,6 +522,8 @@ struct LinkPreview: View {
                 .position(layout.panelCenter)
                 .scaleEffect(reduceMotion || isVisible ? 1 : 0.92)
                 .opacity(isVisible ? 1 : 0)
+
+                HoldMenuOverlay(menu: linkMenu)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -551,10 +542,20 @@ struct LinkPreview: View {
         // Its page may have been closed to free memory while away.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { previewTab.reloadAfterCrashIfVisible() }
+            else { linkMenu.dismiss() }
         }
     }
 
     private var currentURL: URL { previewTab.url ?? url }
+
+    private func showLinkMenu(_ link: URL, at point: CGPoint) {
+        let open = onOpenLink
+        linkMenu.open([
+            HoldMenuItem(title: "Open in New Tab", icon: PeekAction.newTab.icon) { open(link, false) },
+            HoldMenuItem(title: "Open in Background", icon: PeekAction.backgroundTab.icon) { open(link, true) },
+            HoldMenuItem(title: PeekAction.copyLink.title, icon: PeekAction.copyLink.icon) { ClipboardCache.shared.copy(link) }
+        ], from: CGRect(origin: point, size: .zero).insetBy(dx: 0, dy: -12))
+    }
 
     private func close(_ completion: @escaping () -> Void) {
         guard !isClosing else { return }
@@ -595,14 +596,17 @@ struct LinkPreview: View {
 private struct PreviewPageHost: UIViewRepresentable {
     let tab: Tab
     let url: URL
-    let onPreviewLink: (URL) -> Void
+    let onPreviewLink: (URL, CGPoint) -> Void
 
     func makeUIView(context: Context) -> PreviewViewport {
         PreviewViewport(tab: tab, url: url)
     }
 
     func updateUIView(_ uiView: PreviewViewport, context: Context) {
-        uiView.onPreviewLink = onPreviewLink
+        uiView.onPreviewLink = { [weak uiView] link in
+            guard let point = uiView?.pressPoint else { return }
+            onPreviewLink(link, point)
+        }
         uiView.attachWebView()
     }
 
@@ -610,11 +614,13 @@ private struct PreviewPageHost: UIViewRepresentable {
         private let tab: Tab
         private let url: URL
         private var hasStarted = false
+        private(set) var pressPoint: CGPoint?
 
         init(tab: Tab, url: URL) {
             self.tab = tab
             self.url = url
             super.init(frame: .zero)
+            onTouch = { [weak self] point in self?.pressPoint = point }
             backgroundColor = .systemBackground
             attachWebView()
         }

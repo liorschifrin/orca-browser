@@ -130,7 +130,6 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
                   let onPreviewLink = (webView.superview as? WebViewContainer)?.onPreviewLink,
                   let address = message.body as? String, let url = URL(string: address),
                   let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onPreviewLink(url)
         case BackgroundPlayback.pictureInPictureMessageName:
             guard let body = message.body as? [String: Any], let active = body["active"] as? Bool else { return }

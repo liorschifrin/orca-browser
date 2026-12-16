@@ -730,13 +730,14 @@ struct BrowserView: View {
                     onPreviewLink: { url in
                         store.focusSplitPage(tab)
                         guard tab.id == store.selectedTabID else { return }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         tab.openPeek(url)
                     },
                     onVisible: {
                         tab.finishRestoringIfVisible()
                         tab.reloadAfterCrashIfVisible()
                     },
-                    onTouch: { store.focusSplitPage(tab) },
+                    onTouch: { _ in store.focusSplitPage(tab) },
                     onResize: { tab.pageScrolled() }
                 )
                 .frame(width: frame.width, height: frame.height)
