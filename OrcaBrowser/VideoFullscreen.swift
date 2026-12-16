@@ -29,7 +29,12 @@ enum VideoFullscreen {
     static let source = """
     (() => {
       const tell = active => window.webkit?.messageHandlers?.\(messageName)?.postMessage({ active });
-      window.addEventListener('webkitbeginfullscreen', () => tell(true), true);
+      window.addEventListener('webkitbeginfullscreen', event => {
+        tell(true);
+        // X can take the video out of the page while it's fullscreen, and then
+        // its end never reaches the window. It still reaches the video.
+        event.target.addEventListener('webkitendfullscreen', () => tell(false), { once: true });
+      }, true);
       window.addEventListener('webkitendfullscreen', () => tell(false), true);
       document.addEventListener('fullscreenchange', () => tell(!!document.fullscreenElement), true);
       document.addEventListener('webkitfullscreenchange', () => tell(!!document.webkitFullscreenElement), true);
@@ -57,10 +62,12 @@ enum VideoFullscreen {
     }
 
     /// Whether pages keep the size they had before a video went fullscreen: on
-    /// the iPhone, while one is, and while the app is still sideways after.
+    /// the iPhone, while the app is sideways, which only a fullscreen video
+    /// allows. Judged by the window rather than by the fullscreen reports, so
+    /// a report that never arrives can't freeze every page's size upright.
     static func holdsPageSize(in window: UIWindow?) -> Bool {
-        guard UIDevice.current.userInterfaceIdiom == .phone else { return false }
-        return !active.isEmpty || window?.windowScene?.effectiveGeometry.interfaceOrientation.isLandscape == true
+        guard UIDevice.current.userInterfaceIdiom == .phone, let bounds = window?.bounds else { return false }
+        return bounds.width > bounds.height
     }
 
     /// Posted once pages may take the app's size again.
