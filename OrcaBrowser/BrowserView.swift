@@ -152,6 +152,13 @@ struct BrowserView: View {
                     onOpenBackground: {
                         if let page = takePeek(of: tab) { store.adoptPreview(page, inBackground: true) }
                     },
+                    onOpenLink: { link, inBackground in
+                        if inBackground {
+                            store.openInBackground(link)
+                        } else {
+                            store.open(SearchSubmission(text: link.absoluteString, url: link))
+                        }
+                    },
                     onOpen: { url in
                         tab.dismissPeek()
                         tab.load(url)
@@ -386,7 +393,7 @@ struct BrowserView: View {
                 onOpen: { url in
                     isShowingHistory = false
                     Task {
-                        store.open(url.absoluteString)
+                        store.open(SearchSubmission(text: url.absoluteString, url: url))
                         closeSwitcher()
                     }
                 },

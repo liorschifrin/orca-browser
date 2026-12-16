@@ -22,8 +22,6 @@ struct WebViewHost: UIViewRepresentable {
     /// The page on screen got a new size, as when a split is resized.
     var onResize: (() -> Void)?
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
     func makeUIView(context: Context) -> WebViewContainer {
         WebViewContainer()
     }
@@ -31,61 +29,13 @@ struct WebViewHost: UIViewRepresentable {
     func updateUIView(_ container: WebViewContainer, context: Context) {
         // The Tab owns the web view, and replaces it if the tab was unloaded
         // and brought back; show whichever one it has now.
-        context.coordinator.attach(to: webView)
         container.show(webView)
         // Hidden views take no touches and cost almost nothing to render.
         webView.isHidden = !(isActive || keepsVisible)
-        context.coordinator.onPreviewLink = isActive ? onPreviewLink : nil
+        container.onPreviewLink = isActive ? onPreviewLink : nil
         container.onTouch = isActive ? onTouch : nil
         container.onResize = isActive ? onResize : nil
         if isActive { onVisible?() }
-    }
-
-    static func dismantleUIView(_ container: WebViewContainer, coordinator: Coordinator) {
-        coordinator.detach()
-    }
-
-    final class Coordinator: NSObject, WKScriptMessageHandler {
-        var onPreviewLink: ((URL) -> Void)?
-        private weak var attached: WKWebView?
-
-        func attach(to view: WKWebView) {
-            guard view !== attached else { return }
-            detach()
-            // Use an isolated script world and a weak bridge so neither page
-            // scripts nor the web view own the browser's preview callback.
-            // Adding a name that's already registered throws (and crashes),
-            // so clear any handler a previous host left behind first.
-            let controller = view.configuration.userContentController
-            controller.removeScriptMessageHandler(forName: LinkPress.messageName, contentWorld: .defaultClient)
-            controller.add(
-                WeakHandler(self), contentWorld: .defaultClient, name: LinkPress.messageName
-            )
-            attached = view
-        }
-
-        func detach() {
-            attached?.configuration.userContentController
-                .removeScriptMessageHandler(forName: LinkPress.messageName, contentWorld: .defaultClient)
-            attached = nil
-        }
-
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.webView?.isHidden == false,
-                  let address = message.body as? String, let url = URL(string: address),
-                  let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-                  let onPreviewLink else { return }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onPreviewLink(url)
-        }
-
-        private final class WeakHandler: NSObject, WKScriptMessageHandler {
-            weak var target: Coordinator?
-            init(_ target: Coordinator) { self.target = target }
-            func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-                target?.userContentController(userContentController, didReceive: message)
-            }
-        }
     }
 }
 
@@ -99,6 +49,7 @@ struct WebViewHost: UIViewRepresentable {
 /// taking it back.
 class WebViewContainer: UIView {
     private weak var given: WKWebView?
+    var onPreviewLink: ((URL) -> Void)?
     var onTouch: (() -> Void)? {
         didSet {
             guard onTouch != nil, touchObserver == nil else { return }
@@ -397,6 +348,7 @@ struct PeekLayout {
 /// Shared structure for the live peek and its exact tab-card representation.
 struct PeekPanel<Page: View>: View {
     let address: URL
+    let tab: Tab
     let layout: PeekLayout
     let page: Page
     let onOpen: () -> Void
@@ -406,6 +358,23 @@ struct PeekPanel<Page: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
+                if tab.canGoBack || tab.canGoForward {
+                    Button(action: tab.goBack) {
+                        Image(systemName: "chevron.backward")
+                            .frame(width: 44, height: PeekLayout.headerHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Back in preview")
+                    .disabled(!tab.canGoBack)
+                    if tab.canGoForward {
+                        Button { tab.webView?.goForward() } label: {
+                            Image(systemName: "chevron.forward")
+                                .frame(width: 44, height: PeekLayout.headerHeight)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Forward in preview")
+                    }
+                }
                 Button(action: onOpen) {
                     HStack(spacing: 8) {
                         Text(address.host() ?? address.absoluteString)
@@ -475,17 +444,20 @@ struct LinkPreview: View {
     /// Nil where the screen can't be split.
     let onOpenSplit: (() -> Void)?
     let onOpenBackground: () -> Void
+    let onOpenLink: (URL, _ inBackground: Bool) -> Void
     let onOpen: (URL) -> Void
     let onDismiss: () -> Void
     @State private var isVisible: Bool
     @State private var isClosing = false
+    @State private var heldLink: URL?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
     init(url: URL, previewTab: Tab, bottomInset: CGFloat, animateEntrance: Bool,
          onPresented: @escaping () -> Void, onOpenNewTab: @escaping () -> Void,
          onOpenSplit: (() -> Void)? = nil,
-         onOpenBackground: @escaping () -> Void, onOpen: @escaping (URL) -> Void,
+         onOpenBackground: @escaping () -> Void,
+         onOpenLink: @escaping (URL, Bool) -> Void, onOpen: @escaping (URL) -> Void,
          onDismiss: @escaping () -> Void) {
         self.url = url
         self.previewTab = previewTab
@@ -495,6 +467,7 @@ struct LinkPreview: View {
         self.onOpenNewTab = onOpenNewTab
         self.onOpenSplit = onOpenSplit
         self.onOpenBackground = onOpenBackground
+        self.onOpenLink = onOpenLink
         self.onOpen = onOpen
         self.onDismiss = onDismiss
         _isVisible = State(initialValue: !animateEntrance)
@@ -516,10 +489,21 @@ struct LinkPreview: View {
                     .accessibilityLabel("Dismiss preview")
 
                 PeekPanel(
-                    address: currentURL, layout: layout,
+                    address: currentURL, tab: previewTab, layout: layout,
                     page: ZStack {
                         Color(uiColor: .systemBackground)
-                        PreviewPageHost(tab: previewTab, url: url)
+                        PreviewPageHost(tab: previewTab, url: url) { heldLink = $0 }
+                            .confirmationDialog("Link", isPresented: Binding(
+                                get: { heldLink != nil },
+                                set: { if !$0 { heldLink = nil } }
+                            ), presenting: heldLink) { link in
+                                Button("Open in New Tab") { onOpenLink(link, false) }
+                                Button("Open in Background Tab") { onOpenLink(link, true) }
+                                Button("Copy Link") { ClipboardCache.shared.copy(link) }
+                                Button("Cancel", role: .cancel) {}
+                            } message: { link in
+                                Text(link.absoluteString)
+                            }
                         if previewTab.isRestoring, let image = previewTab.snapshot {
                             Image(uiImage: image)
                                 .resizable()
@@ -611,12 +595,14 @@ struct LinkPreview: View {
 private struct PreviewPageHost: UIViewRepresentable {
     let tab: Tab
     let url: URL
+    let onPreviewLink: (URL) -> Void
 
     func makeUIView(context: Context) -> PreviewViewport {
         PreviewViewport(tab: tab, url: url)
     }
 
     func updateUIView(_ uiView: PreviewViewport, context: Context) {
+        uiView.onPreviewLink = onPreviewLink
         uiView.attachWebView()
     }
 
