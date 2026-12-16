@@ -60,7 +60,7 @@ final class Tab: Identifiable {
     /// covering a page that is still loaded underneath.
     var canGoBack: Bool { historyCanGoBack || loadError?.coversPage == true }
 
-    @ObservationIgnored private var lastRecordedURL: URL?
+    @ObservationIgnored private var historyTitles = HistoryTitleTracker()
 
     /// True until something has been loaded: a brand-new, empty tab.
     private(set) var isBlank = true
@@ -85,6 +85,12 @@ final class Tab: Identifiable {
     /// Where the picture and history are filed: under this tab's own id, or,
     /// for a held link's page, under the tab it belongs to.
     @ObservationIgnored var fileOwner: (id: UUID, isPeek: Bool)
+
+    /// A tab brought back by Undo picks up numbering where it left off, so
+    /// it never reuses a revision (and a cached thumbnail) from before.
+    func continueSnapshotRevisions(from revision: Int) {
+        snapshotRevision = max(snapshotRevision, revision)
+    }
 
     /// The site's icon, shown above its card in the switcher. nil until found
     /// (or if the site's icon is a format iOS can't decode, e.g. SVG).
@@ -180,10 +186,13 @@ final class Tab: Identifiable {
     struct LoadError {
         let message: String
         let failedURL: URL?
+        var symbol = "exclamationmark.triangle"
         /// The load failed before replacing the page, which is still there
         /// behind the error. Back and Reload return to it.
         var coversPage = false
     }
+
+    @ObservationIgnored private var requestedWebURL: URL?
 
     /// Back/forward list and scroll position, kept while the web view is gone.
     @ObservationIgnored private var savedInteractionState: Data?
@@ -440,15 +449,54 @@ final class Tab: Identifiable {
 
     /// Tells the history about a new address or a new title for this one.
     /// A new address arrives with the *previous* page's title still showing,
-    /// so it's recorded without one; the real title follows.
+    /// so it's recorded without one; the real title follows, and also goes to
+    /// an address X handed on to this one (see `historyHandsOn`).
     private func recordHistory(urlChanged: Bool, titleChanged: Bool) {
         guard !isIncognito, !isClosed, !isRestoring, loadError == nil, let url else { return }
-        if urlChanged || lastRecordedURL != url {
-            lastRecordedURL = url
+        if urlChanged || historyTitles.current != url {
+            historyTitles.arrive(at: url)
             HistoryStore.deferVisit(url, title: nil, isNew: true)
+            nameMediaViewer(url)
         } else if titleChanged, let title {
-            HistoryStore.deferVisit(url, title: title, isNew: false)
+            // X's viewer keeps showing the title of the page under it.
+            if XPostTitle.post(forMediaViewer: url) != nil,
+               XPostTitle.isLeftOver(title, from: mediaViewerOpeningTitle) { return }
+            nameHistory(title)
         }
+    }
+
+    private func nameHistory(_ title: String) {
+        for address in historyTitles.named(title) {
+            HistoryStore.deferVisit(address, title: title, isNew: false)
+        }
+    }
+
+    /// The title showing when X's photo or video viewer opened.
+    @ObservationIgnored private var mediaViewerOpeningTitle: String?
+
+    /// X's photo and video viewer keeps the title of the page under it
+    /// ("Home / X"), so it's named after its post. A title the page itself
+    /// gives later (when opened directly) still counts if the lookup fails.
+    private func nameMediaViewer(_ url: URL) {
+        guard let post = XPostTitle.post(forMediaViewer: url) else {
+            mediaViewerOpeningTitle = nil
+            return
+        }
+        mediaViewerOpeningTitle = title
+        Task { @MainActor [weak self] in
+            guard let title = await XPostTitle.lookUp(post), let self else { return }
+            if historyTitles.current == url {
+                nameHistory(title)
+            } else {
+                HistoryStore.deferVisit(url, title: title, isNew: false)
+            }
+        }
+    }
+
+    /// The page is being sent on to `url` before it finished (X handing it
+    /// to its app, reopened here); `url`'s title also names this address.
+    func historyHandsOn(to url: URL) {
+        historyTitles.handOn(to: url)
     }
 
     /// Scrolling makes the picture out of date; refresh it once the finger
@@ -511,6 +559,10 @@ final class Tab: Identifiable {
     /// Starts navigation, retaining submitted search state or reconciling a later Google query.
     func load(_ url: URL, input: String? = nil, providerID: String? = nil) {
         guard !isClosed else { return }
+        let url = AppSettings.shared.keepsXInBrowser
+            ? XNavigation.webURL(forSafariURL: url) ?? XNavigation.webURL(forPromotedLink: url) ?? url
+            : url
+        pageWillNavigate(to: url)
         if let input {
             searchProviderID = providerID
             searchText = providerID == nil ? (Destination.searchQuery(from: url) ?? input) : input
@@ -923,8 +975,9 @@ final class Tab: Identifiable {
     private func showOfflineCopy(of url: URL, otherwise error: LoadError) {
         offlineTask?.cancel()
         let showing = webView?.backForwardList.currentItem
+        let keptFor = keepsOffline ? id : nil
         offlineTask = Task { [weak self] in
-            let saved = await OfflinePages.shared.read(url, keptFor: keepsOffline ? id : nil)
+            let saved = await OfflinePages.shared.read(url, keptFor: keptFor)
             guard let self, !Task.isCancelled, !isClosed, let view = webView else { return }
             // The tab went somewhere else meanwhile (Back, a link): that wins.
             guard view.backForwardList.currentItem === showing, !view.isLoading else { return }
@@ -945,7 +998,7 @@ final class Tab: Identifiable {
 
     /// The first bytes of a new page arrived, i.e. the old page is about to
     /// be replaced. A good moment to drop any old error.
-    func pageDidCommit(_ navigation: WKNavigation?) {
+    func pageDidCommit(_ navigation: WKNavigation? = nil) {
         // A page arrived: a saved copy still being read is out of date.
         if pendingOfflineCopy?.navigation !== navigation { offlineTask?.cancel() }
         let item = webView?.backForwardList.currentItem
@@ -1012,6 +1065,11 @@ final class Tab: Identifiable {
     /// Applies the Reddit pop-up setting to a page that is already open.
     func setBlocksRedditPrompt(_ enabled: Bool) {
         webView?.evaluateJavaScript(RedditPrompt.setScript(enabled: enabled))
+    }
+
+    /// Applies the Keep X in Orca setting to a page that is already open.
+    func setKeepsXInBrowser(_ enabled: Bool) {
+        controller?.setKeepsXInBrowser(enabled)
     }
 
     /// Applies the Shorts hiding setting to a page that is already open.
@@ -1089,7 +1147,7 @@ final class Tab: Identifiable {
 
     /// `beforeCommit` is true when the failure came before the new page
     /// started arriving, so the old one wasn't replaced.
-    func pageDidFail(_ error: Error, navigation: WKNavigation?, beforeCommit: Bool) {
+    func pageDidFail(_ error: Error, navigation: WKNavigation? = nil, beforeCommit: Bool) {
         let nsError = error as NSError
 
         // Not real failures: the user (or a link tap) cancelled a load, or the
@@ -1127,7 +1185,13 @@ final class Tab: Identifiable {
         let failedURL = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL
         let error = LoadError(
             message: nsError.localizedDescription,
-            failedURL: failedURL,
+            failedURL: AppSettings.shared.keepsXInBrowser
+                ? XNavigation.retryURL(failed: failedURL, requested: requestedWebURL ?? url)
+                : failedURL,
+            symbol: nsError.domain == NSURLErrorDomain && [NSURLErrorNotConnectedToInternet,
+                NSURLErrorNetworkConnectionLost, NSURLErrorCannotConnectToHost,
+                NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(nsError.code)
+                ? "wifi.exclamationmark" : "exclamationmark.triangle",
             coversPage: beforeCommit && hasCommittedPage
         )
         // Reloading the page that's showing (or its saved copy) without a
@@ -1146,5 +1210,11 @@ final class Tab: Identifiable {
         } else {
             loadError = error
         }
+    }
+
+    /// Keep a web destination for retry instead of an app URL from a redirect.
+    func pageWillNavigate(to url: URL) {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+        requestedWebURL = url
     }
 }

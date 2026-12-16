@@ -207,6 +207,10 @@ final class HistoryStore {
               let (string, _) = Self.key(for: url),
               let existing = entry(for: string), existing.title != cleanTitle
         else { return }
+        // Pages like X fall back to just the site's name while changing
+        // pages; keep the title that said what the page was.
+        if HistoryTitleTracker.isStandIn(cleanTitle, for: url),
+           !HistoryTitleTracker.isStandIn(existing.title, for: url) { return }
         existing.title = cleanTitle
         scheduleSave()
     }
@@ -303,5 +307,60 @@ final class HistoryStore {
     func flush() {
         commitHidden()
         save()
+    }
+}
+
+/// Follows one tab's visits so the page's title reaches every address that
+/// should carry it. When X hands a page to its app, the app catches it and
+/// reopens it here, sometimes under another address. The first address
+/// would otherwise stay in History under X's stand-in title, "X".
+struct HistoryTitleTracker {
+    private(set) var current: URL?
+    /// Addresses handed on to `destination`, waiting for its title.
+    private var handedOn: [URL] = []
+    private var destination: URL?
+
+    /// The page at the current address was sent on to `url` without
+    /// finishing (X's handoff to its app, reopened here).
+    mutating func handOn(to url: URL) {
+        // Only an X page is handed to X's app; another page that links there stays itself.
+        guard let current, XNavigation.isWebURL(current) else { return }
+        if !handedOn.contains(current) { handedOn.append(current) }
+        destination = url
+    }
+
+    /// The tab is now at `url`. Anywhere but the expected destination means
+    /// the handoff was abandoned, so earlier addresses keep their own titles.
+    mutating func arrive(at url: URL) {
+        if let destination, XNavigation.destinationKey(destination) == XNavigation.destinationKey(url),
+           destination.host()?.lowercased() == url.host()?.lowercased() {
+            handedOn.removeAll { $0 == url }
+        } else {
+            handedOn = []
+            destination = nil
+        }
+        current = url
+    }
+
+    /// The page named itself `title`. Returns the addresses that take it.
+    mutating func named(_ title: String) -> [URL] {
+        guard let current else { return [] }
+        if handedOn.isEmpty || Self.isStandIn(title, for: current) { return [current] }
+        defer {
+            handedOn = []
+            destination = nil
+        }
+        return handedOn.filter { $0 != current } + [current]
+    }
+
+    /// Whether `title` only names the site, the way X shows "X" (or "(3) X")
+    /// before a post loads, instead of describing the page.
+    static func isStandIn(_ title: String, for url: URL) -> Bool {
+        var name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let count = name.firstMatch(of: /^\(\d+\+?\)\s*/) { name.removeSubrange(count.range) }
+        guard !name.isEmpty else { return true }
+        let labels = url.host()?.lowercased().split(separator: ".") ?? []
+        guard labels.count >= 2 else { return false }
+        return name.lowercased() == labels[labels.count - 2]
     }
 }

@@ -20,6 +20,7 @@ struct SiteMenu: View {
     @State private var blocksBanners: Bool
     @State private var allowsDialogs: Bool
     @State private var isConfirmingChrome = false
+    @State private var isShowingCountdowns = false
     @Environment(\.dismiss) private var dismiss
 
     init(target: SiteMenuTarget, confirmsOpeningChrome: Bool = false) {
@@ -61,6 +62,22 @@ struct SiteMenu: View {
                 rules.setAllowsDialogs(allowsDialogs, on: target.site)
             } else {
                 PageDialogPermissions.shared.setAllowed(allowsDialogs, on: target.site)
+            }
+        }
+        .sheet(isPresented: $isShowingCountdowns) {
+            NavigationStack {
+                ScrollView {
+                    VStack(spacing: 10) { CountdownSettingsRows(settings: settings) }
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                }
+                .navigationTitle("Countdowns")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { isShowingCountdowns = false }
+                    }
+                }
             }
         }
         .presentationDetents(isYouTube ? [.large] : [.height(660)])
@@ -144,10 +161,9 @@ struct SiteMenu: View {
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .padding(.leading, 4)
-                    VStack(spacing: 0) {
-                        YouTubeToggles(settings: settings, separated: true)
+                    VStack(spacing: 10) {
+                        YouTubeSettingsRows(settings: settings, onCountdowns: { isShowingCountdowns = true })
                     }
-                    .background(.thinMaterial, in: .rect(cornerRadius: 14))
                     Text("These are the same as the YouTube settings in Settings, and apply to every YouTube tab.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)

@@ -63,6 +63,7 @@ final class AppSettings {
     private static let googleInEnglishKey = "googleInEnglish"
     private static let rejectConsentKey = "rejectConsent"
     private static let blockRedditPromptKey = "blockRedditPrompt"
+    private static let keepsXInBrowserKey = "keepsXInBrowser"
     private static let voiceSearchProviderKey = "voiceSearchProvider"
     private static let textDictationProviderKey = "textDictationProvider"
     private static let allowsPageDialogsKey = "allowsPageDialogs"
@@ -260,6 +261,12 @@ final class AppSettings {
         didSet { defaults.set(blockRedditPrompt, forKey: Self.blockRedditPromptKey) }
     }
 
+    /// Keeps x.com in the browser: X can't send you to its app or Safari, and
+    /// its "full app experience" pop-up is closed. On by default.
+    var keepsXInBrowser: Bool {
+        didSet { defaults.set(keepsXInBrowser, forKey: Self.keepsXInBrowserKey) }
+    }
+
     /// Lets pages show alerts, confirmations and prompts. On by default; a
     /// site can also be switched off on its own (`PageDialogPermissions`).
     var allowsPageDialogs: Bool {
@@ -319,6 +326,7 @@ final class AppSettings {
         googleInEnglish = defaults.object(forKey: Self.googleInEnglishKey) as? Bool ?? true
         rejectConsent = defaults.object(forKey: Self.rejectConsentKey) as? Bool ?? true
         blockRedditPrompt = defaults.object(forKey: Self.blockRedditPromptKey) as? Bool ?? true
+        keepsXInBrowser = defaults.object(forKey: Self.keepsXInBrowserKey) as? Bool ?? true
         allowsPageDialogs = defaults.object(forKey: Self.allowsPageDialogsKey) as? Bool ?? true
         let voiceProvider = VoiceSearchProvider(
             rawValue: defaults.string(forKey: Self.voiceSearchProviderKey) ?? ""
