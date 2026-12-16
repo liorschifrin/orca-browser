@@ -236,7 +236,7 @@ struct SearchSiteEditor: View {
                 SettingsClearRow(title: "Remove site", options: [("Remove", remove)])
             }
         }
-        .onAppear { SiteIconStore.shared.prefetch(hosts: [site.host]) }
+        .onAppear { SiteIconStore.shared.prefetch(hosts: [draft.startHost]) }
     }
 
     private func urlField(_ placeholder: String, text: Binding<String>) -> some View {

@@ -67,10 +67,14 @@ final class SearchSiteDraft {
     var shortcuts: String
     var error: String?
     let isNew: Bool
+    /// The host the edit started from. Only it is fetched on appear, so
+    /// reopening on an unsaved edit doesn't fetch an icon for a typed host.
+    let startHost: String
 
     init(_ site: SearchSite, isNew: Bool) {
         self.site = site
         self.isNew = isNew
+        startHost = site.host
         shortcuts = site.shortcuts.joined(separator: ", ")
     }
 }
