@@ -19,6 +19,10 @@ import WebKit
 /// its JavaScript, so OneTrust's own `RejectAll` is called by the app in the
 /// page's world instead.
 ///
+/// A page can still tell rejecting is on by planting a banner and watching
+/// for the click: any rejection a page can see gives that away. Checking that
+/// the banner is visible wouldn't help, since `CookieBanners` hides it.
+///
 /// Platforms change their markup, so this needs upkeep. Only Fides, OneTrust,
 /// Sourcepoint and Google have been checked against real pages; the others use the
 /// selectors their documentation gives.
