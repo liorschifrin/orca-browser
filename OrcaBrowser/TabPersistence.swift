@@ -71,14 +71,21 @@ enum TabPersistence {
             queue.async {
                 var result = Startup()
                 let sessionFile = directory.appending(path: "session.json")
+                // Each launch tries an unreadable session again.
+                sessionIsUnreadable = false
                 if FileManager.default.fileExists(atPath: sessionFile.path(percentEncoded: false)) {
-                    if let data = try? Data(contentsOf: sessionFile),
-                       let session = try? JSONDecoder().decode(SavedSession.self, from: data) {
-                        result.tabs = session.tabs
-                        result.selectedID = session.selectedID
-                        result.splits = session.splits ?? []
+                    if let data = try? readFile(sessionFile) {
+                        if let session = try? JSONDecoder().decode(SavedSession.self, from: data) {
+                            result.tabs = session.tabs
+                            result.selectedID = session.selectedID
+                            result.splits = session.splits ?? []
+                        } else {
+                            setAsideUnreadableSession()
+                        }
                     } else {
-                        setAsideUnreadableSession()
+                        // Not readable just now (its data protected, a disk
+                        // error): left exactly as it is for the next launch.
+                        sessionIsUnreadable = true
                     }
                 }
                 result.files = Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? [])
@@ -120,8 +127,9 @@ enum TabPersistence {
     nonisolated(unsafe) private static var heldFiles: Set<UUID> = []
     /// Whether the latest session write failed. Only touched on `queue`.
     nonisolated(unsafe) private static var sessionWriteFailed = false
-    /// An unreadable session that couldn't be moved aside: it is never
-    /// replaced (so nothing is pruned) until the next launch tries again.
+    /// A session that couldn't be read, or couldn't be moved aside: it is
+    /// never replaced (so nothing is pruned) until the next launch tries
+    /// again.
     /// Only touched on `queue`.
     nonisolated(unsafe) private static var sessionIsUnreadable = false
 
@@ -324,7 +332,7 @@ enum TabPersistence {
     @discardableResult
     nonisolated private static func writeFile(_ data: Data?, to url: URL) -> Bool {
         #if DEBUG
-        if failingWrites?(url) == true { return false }
+        if fault?(.write, url) == true { return false }
         #endif
         guard let data else { return false }
         return (try? data.write(to: url, options: .atomic)) != nil
@@ -332,10 +340,15 @@ enum TabPersistence {
 
     #if DEBUG
     /// Tests make chosen writes fail. Only touched on `queue`.
-    nonisolated(unsafe) private static var failingWrites: (@Sendable (URL) -> Bool)?
+    nonisolated enum DiskOperation: Sendable { case read, write, move }
+    nonisolated(unsafe) private static var fault: (@Sendable (DiskOperation, URL) -> Bool)?
+
+    static func injectFaultsForTesting(_ fails: (@Sendable (DiskOperation, URL) -> Bool)?) {
+        queue.sync { fault = fails }
+    }
 
     static func failWritesForTesting(_ fails: (@Sendable (URL) -> Bool)?) {
-        queue.sync { failingWrites = fails }
+        injectFaultsForTesting(fails.map { fails in { $0 == .write && fails($1) } })
     }
 
     /// Keeps tabs and the archive in `root` (nil: back to the real folder),
@@ -358,17 +371,30 @@ enum TabPersistence {
     }
     #endif
 
-    /// A session that can't be read starts the tabs afresh, but saving must
-    /// not replace it or prune the files it lists. The whole folder is
+    /// A session that reads but can't be decoded starts the tabs afresh, but
+    /// saving must not replace it or prune the files it lists. The whole folder is
     /// renamed out of the way (each time to a name of its own), so the next
     /// save starts a new one.
     nonisolated private static func setAsideUnreadableSession() {
         let stamp = Int(Date.now.timeIntervalSince1970)
         let aside = directory.deletingLastPathComponent()
             .appending(path: "Tabs.unreadable-\(stamp)-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        #if DEBUG
+        if fault?(.move, directory) == true {
+            sessionIsUnreadable = true
+            return
+        }
+        #endif
         if (try? FileManager.default.moveItem(at: directory, to: aside)) == nil {
             sessionIsUnreadable = true
         }
+    }
+
+    nonisolated private static func readFile(_ url: URL) throws -> Data {
+        #if DEBUG
+        if fault?(.read, url) == true { throw CocoaError(.fileReadUnknown) }
+        #endif
+        return try Data(contentsOf: url)
     }
 
     // MARK: - Archived tabs

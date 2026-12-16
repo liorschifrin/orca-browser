@@ -68,6 +68,55 @@ struct TabSessionSafetyTests {
         }
     }
 
+    @Test func aSessionThatCantBeReadJustNowIsLeftAloneAndNotReplaced() async throws {
+        try await isolated { storage in
+            let listed = tab("listed")
+            defer { listed.teardown() }
+            TabPersistence.save(tabs: [listed], selectedID: listed.id)
+            await TabPersistence.waitForDiskForTesting()
+            try Data("history".utf8).write(to: storage.tabs.appending(path: "\(listed.id.uuidString).state"))
+            let original = try #require(storage.read("session.json"))
+
+            TabPersistence.injectFaultsForTesting { $0 == .read && $1.lastPathComponent == "session.json" }
+            #expect(await TabPersistence.loadStartup().tabs.isEmpty)
+            TabPersistence.injectFaultsForTesting(nil)
+            let fresh = tab("while-unreadable")
+            defer { fresh.teardown() }
+            TabPersistence.save(tabs: [fresh], selectedID: fresh.id)
+            await TabPersistence.waitForDiskForTesting()
+
+            // Nothing moved, replaced or pruned, and the next launch reads it.
+            #expect(storage.read("session.json") == original)
+            #expect(storage.read("\(listed.id.uuidString).state") == Data("history".utf8))
+            let asides = try FileManager.default.contentsOfDirectory(atPath: storage.root.path(percentEncoded: false))
+                .filter { $0.hasPrefix("Tabs.unreadable-") }
+            #expect(asides.isEmpty)
+            #expect(await TabPersistence.loadStartup().tabs.map(\.id) == [listed.id])
+        }
+    }
+
+    @Test func aCorruptSessionThatCantBeMovedAsideIsNotReplaced() async throws {
+        try await isolated { storage in
+            let listedID = UUID()
+            TabPersistence.injectFaultsForTesting { operation, url in
+                operation == .move || (operation == .write && url.lastPathComponent == "session.json")
+            }
+            await TabPersistence.waitForDiskForTesting()
+            try Data("not a session".utf8).write(to: storage.tabs.appending(path: "session.json"))
+            try Data("history".utf8).write(to: storage.tabs.appending(path: "\(listedID.uuidString).state"))
+
+            #expect(await TabPersistence.loadStartup().tabs.isEmpty)
+            TabPersistence.injectFaultsForTesting(nil)
+            let fresh = tab("after-failed-move")
+            defer { fresh.teardown() }
+            TabPersistence.save(tabs: [fresh], selectedID: fresh.id)
+            await TabPersistence.waitForDiskForTesting()
+
+            #expect(storage.read("session.json") == Data("not a session".utf8))
+            #expect(storage.read("\(listedID.uuidString).state") == Data("history".utf8))
+        }
+    }
+
     @Test func aMissingSessionJustStartsAfresh() async throws {
         try await isolated { storage in
             _ = await TabPersistence.loadStartup()
