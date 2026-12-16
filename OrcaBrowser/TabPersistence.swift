@@ -251,8 +251,13 @@ enum TabPersistence {
         queue.async {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             perform(writes)
-            heldFiles.subtract(keep)
-            removeFiles(in: directory, except: keep.union(heldFiles), peeks: peeks.union(heldFiles))
+            // Files are only let go once a session without them is on disk;
+            // after a failed write the old one still lists them, and the next
+            // save that lands prunes them instead.
+            if !sessionWriteFailed {
+                heldFiles.subtract(keep)
+                removeFiles(in: directory, except: keep.union(heldFiles), peeks: peeks.union(heldFiles))
+            }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     // On disk now, unless a newer picture took its place.
@@ -269,16 +274,43 @@ enum TabPersistence {
         for write in writes {
             switch write {
             case .session(let session, let url):
-                sessionWriteFailed = (try? JSONEncoder().encode(session).write(to: url, options: .atomic)) == nil
+                sessionWriteFailed = !writeFile(try? JSONEncoder().encode(session), to: url)
             case .data(let data, let url):
-                try? data.write(to: url, options: .atomic)
+                writeFile(data, to: url)
             case .jpeg(let image, let url):
-                try? image.jpegData(compressionQuality: 0.8)?.write(to: url, options: .atomic)
+                writeFile(image.jpegData(compressionQuality: 0.8), to: url)
             case .png(let image, let url):
-                try? image.pngData()?.write(to: url, options: .atomic)
+                writeFile(image.pngData(), to: url)
             }
         }
     }
+
+    /// Writes `data` to `url` atomically; false if it isn't there.
+    @discardableResult
+    nonisolated private static func writeFile(_ data: Data?, to url: URL) -> Bool {
+        #if DEBUG
+        if failingWrites?(url) == true { return false }
+        #endif
+        guard let data else { return false }
+        return (try? data.write(to: url, options: .atomic)) != nil
+    }
+
+    #if DEBUG
+    /// Tests make chosen writes fail. Only touched on `queue`.
+    nonisolated(unsafe) private static var failingWrites: (@Sendable (URL) -> Bool)?
+
+    static func failWritesForTesting(_ fails: (@Sendable (URL) -> Bool)?) {
+        queue.sync { failingWrites = fails }
+    }
+
+    /// Returns once the disk work queued so far, and what it hands back to
+    /// the main thread, is done.
+    static func waitForDiskForTesting() async {
+        await withCheckedContinuation { continuation in
+            queue.async { DispatchQueue.main.async { continuation.resume() } }
+        }
+    }
+    #endif
 
     // MARK: - Archived tabs
 
