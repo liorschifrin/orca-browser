@@ -152,6 +152,13 @@ struct BrowserView: View {
                     onOpenBackground: {
                         if let page = takePeek(of: tab) { store.adoptPreview(page, inBackground: true) }
                     },
+                    onOpenLink: { link, inBackground in
+                        if inBackground {
+                            store.openInBackground(link)
+                        } else {
+                            store.open(SearchSubmission(text: link.absoluteString, url: link))
+                        }
+                    },
                     onOpen: { url in
                         tab.dismissPeek()
                         tab.load(url)
@@ -389,7 +396,7 @@ struct BrowserView: View {
                 onOpen: { url in
                     isShowingHistory = false
                     Task {
-                        store.open(url.absoluteString)
+                        store.open(SearchSubmission(text: url.absoluteString, url: url))
                         closeSwitcher()
                     }
                 },
@@ -723,13 +730,14 @@ struct BrowserView: View {
                     onPreviewLink: { url in
                         store.focusSplitPage(tab)
                         guard tab.id == store.selectedTabID else { return }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         tab.openPeek(url)
                     },
                     onVisible: {
                         tab.finishRestoringIfVisible()
                         tab.reloadAfterCrashIfVisible()
                     },
-                    onTouch: { store.focusSplitPage(tab) },
+                    onTouch: { _ in store.focusSplitPage(tab) },
                     onResize: { tab.pageScrolled() }
                 )
                 .frame(width: frame.width, height: frame.height)

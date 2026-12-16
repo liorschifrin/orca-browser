@@ -260,6 +260,7 @@ struct TabCard: View, Equatable {
 
             PeekPanel(
                 address: peek.tab.url ?? peek.url,
+                tab: peek.tab,
                 layout: layout,
                 page: ZStack {
                     Color(uiColor: .systemBackground)

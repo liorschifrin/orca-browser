@@ -14,8 +14,7 @@ struct HoldMenuItem {
 /// and always lists its choices in the order given.
 ///
 /// Slide to a choice and let go to pick it. Letting go elsewhere leaves the
-/// list open for another touch. There is one for the whole app, drawn by
-/// `HoldMenuOverlay` above everything else.
+/// list open for another touch. `HoldMenuOverlay` draws it above its content.
 @Observable
 final class HoldMenu {
     static let shared = HoldMenu()
@@ -118,7 +117,7 @@ final class HoldMenu {
 
 /// Draws the open `HoldMenu`. Goes above everything that can be held.
 struct HoldMenuOverlay: View {
-    private let menu = HoldMenu.shared
+    var menu = HoldMenu.shared
 
     var body: some View {
         GeometryReader { geometry in
