@@ -2,11 +2,11 @@ import Foundation
 import Testing
 @testable import OrcaBrowser
 
-/// `isForeign` compares against the device's preferred languages, so these
-/// say what the answer should be for whatever the test device reads.
+/// `isForeign` compares against the device's first preferred language, so
+/// these say what the answer should be for whatever the test device reads.
 struct TranslationTests {
     private func reads(_ code: String) -> Bool {
-        Locale.preferredLanguages.contains { Locale(identifier: $0).language.languageCode?.identifier == code }
+        Translation.primaryLanguage == code
     }
 
     private let french = """
