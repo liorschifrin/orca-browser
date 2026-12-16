@@ -493,7 +493,7 @@ struct SwitcherBar: View {
     let onToggleIncognito: () -> Void
     let onArchive: () -> Void
     let onHistory: () -> Void
-    let onSettings: () -> Void
+    let settingsPanel: SettingsPanelModel
 
     var body: some View {
         HStack(spacing: 12) {
@@ -513,7 +513,7 @@ struct SwitcherBar: View {
             if !isInIncognitoWindow {
                 BarButton(systemName: "clock", label: "History", action: onHistory)
             }
-            BarButton(systemName: "gearshape", label: "Settings", action: onSettings)
+            SettingsGearButton(model: settingsPanel)
         }
         // Centered on the bar, whatever sits on either side of it.
         .overlay {

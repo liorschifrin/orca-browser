@@ -183,6 +183,8 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
            let webURL = XNavigation.webURL(forSafariURL: url) ?? XNavigation.webURL(forPromotedLink: url) {
             decisionHandler(.cancel)
             if XNavigation.webURL(forSafariURL: url) != nil {
+                // X's own redirect, not a tap, hands this page on.
+                if action.navigationType != .linkActivated { tab?.historyHandsOn(to: webURL) }
                 recoverXNavigation(to: webURL)
             } else {
                 // A promo link is the user's own tap, so it can't loop.
@@ -349,6 +351,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         if AppSettings.shared.keepsXInBrowser, !wasReplaced,
            let failed = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
            let url = XNavigation.webURL(forSafariURL: failed) {
+            tab?.historyHandsOn(to: url)
             recoverXNavigation(to: url)
             return
         }
