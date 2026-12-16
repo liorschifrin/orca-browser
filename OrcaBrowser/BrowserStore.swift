@@ -125,6 +125,12 @@ final class BrowserStore {
     /// A tab already loading something else (going back) is left to it.
     private func retryConnectionFailures() {
         for tab in liveTabs where !tab.isLoading {
+            // A saved copy stood in for a page that couldn't load (always a
+            // plain page load); the real one replaces it.
+            if tab.offlineCopy != nil {
+                tab.reload()
+                continue
+            }
             guard let error = tab.loadError, error.connectionProblem != nil, error.retriesSafely else { continue }
             tab.retryFailedLoad()
         }

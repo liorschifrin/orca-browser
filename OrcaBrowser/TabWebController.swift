@@ -176,12 +176,19 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     /// Turns youtube.com/shorts/ID addresses into the normal watch page when
     /// Shorts are set to open as videos. This covers full page loads; taps
     /// inside YouTube are caught by the page script.
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, preferences: WKWebpagePreferences, decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
         let isMainFrame = action.targetFrame?.isMainFrame ?? true
+        if isMainFrame { tab?.mainFrameRequestIsGET = (action.request.httpMethod?.uppercased() ?? "GET") == "GET" }
+        // A saved copy shows as it was saved, with the page's scripts off.
+        if isMainFrame, tab?.takeOfflineLoad(action.request.url) == true {
+            preferences.allowsContentJavaScript = false
+            decisionHandler(.allow, preferences)
+            return
+        }
         if AppSettings.shared.keepsXInBrowser, isMainFrame, let url = action.request.url,
            action.request.httpMethod?.uppercased() ?? "GET" == "GET",
            let webURL = XNavigation.webURL(forSafariURL: url) ?? XNavigation.webURL(forPromotedLink: url) {
-            decisionHandler(.cancel)
+            decisionHandler(.cancel, preferences)
             if XNavigation.webURL(forSafariURL: url) != nil {
                 // X's own redirect, not a tap, hands this page on.
                 if action.navigationType != .linkActivated { tab?.historyHandsOn(to: webURL) }
@@ -196,7 +203,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
            isMainFrame,
            let url = action.request.url,
            let watchURL = ShortsFilter.watchURL(forShorts: url) {
-            decisionHandler(.cancel)
+            decisionHandler(.cancel, preferences)
             tab?.load(watchURL)
             return
         }
@@ -210,7 +217,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         // the page itself: an ad in a frame mustn't be able to switch apps
         // without asking, even by loading the link into the whole page.
         if isMainFrame, let url = action.request.url, let appURL = AppLink.appURL(for: url) {
-            decisionHandler(.cancel)
+            decisionHandler(.cancel, preferences)
             openInApp(appURL, isFromPage: isFromPage)
             return
         }
@@ -221,7 +228,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
            action.request.httpMethod?.uppercased() ?? "GET" == "GET",
            let url = action.request.url,
            let english = GoogleLanguage.englishURL(for: url) {
-            decisionHandler(.cancel)
+            decisionHandler(.cancel, preferences)
             tab?.load(english)
             return
         }
@@ -230,13 +237,24 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         if isMainFrame, let url = action.request.url {
             tab?.pageWillNavigate(to: url)
             ContentBlocker.shared.willNavigate(webView.configuration.userContentController, to: url)
-            prepareUserAgent(for: url) { ready in decisionHandler(ready ? Self.allowWithoutApps : .cancel) }
+            prepareUserAgent(for: url) { ready in decisionHandler(ready ? Self.allowWithoutApps : .cancel, preferences) }
             return
         }
-        if isMainFrame {
-            tab?.mainFrameRequestIsGET = action.request.httpMethod?.uppercased() ?? "GET" == "GET"
+        decisionHandler(Self.allowWithoutApps, preferences)
+    }
+
+    /// Notes whether the page asked not to be stored, which keeps it out of
+    /// the copies saved for offline.
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        // A frame in the page counts too: its content is in the saved copy.
+        let cacheControl = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Cache-Control") ?? ""
+        let forbids = cacheControl.lowercased().contains("no-store")
+        if response.isForMainFrame {
+            tab?.committingForbidsStorage = forbids
+        } else if forbids {
+            tab?.pageForbidsStorage = true
         }
-        decisionHandler(Self.allowWithoutApps)
+        decisionHandler(.allow)
     }
 
     /// Read WebKit's own identifier in an isolated world so the compatibility
@@ -322,7 +340,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         // A page that hands off to Safari again after it arrived only gets
         // reloaded once; another page arriving allows a new attempt.
         if webView.url.map(XNavigation.destinationKey) != recoveredXURL.map(XNavigation.destinationKey) { recoveredXURL = nil }
-        tab?.pageDidCommit()
+        tab?.pageDidCommit(navigation)
         // The tap led here; what this page does next is up to the page.
         lastLinkTap = nil
         // The YouTube countdown and Instagram settings may have changed since this web view
@@ -358,12 +376,12 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             recoverXNavigation(to: url)
             return
         }
-        tab?.pageDidFail(error, beforeCommit: true)
+        tab?.pageDidFail(error, navigation: navigation, beforeCommit: true)
     }
 
     /// Failure after the page had started arriving.
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        tab?.pageDidFail(error, beforeCommit: false)
+        tab?.pageDidFail(error, navigation: navigation, beforeCommit: false)
     }
 
     /// The web content process quit, usually because iOS reclaimed its memory.

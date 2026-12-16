@@ -246,6 +246,7 @@ struct DataSettingsPage: View {
                            help: "Keeps text and images you copy, and what's on the clipboard when you open Orca, with no expiry. Skips Incognito and password managers.")
             SettingsClearRow(title: "Clear clipboard history", options: [("Clear all", { ClipboardHistory.shared.clear() })])
         }
+        OfflinePagesGroup(settings: settings)
         SettingsGroup {
             SettingsClearRow(title: "Clear browsing history", options: [
                 ("Last hour", { HistoryStore.shared.clear(since: .now.addingTimeInterval(-3600)) }),
@@ -258,6 +259,27 @@ struct DataSettingsPage: View {
             SettingsLink(title: "Debug", action: { model.push(.debug) }) {}
         }
         #endif
+    }
+}
+
+/// The switch for saving pages, how much space they take, and a way to delete them.
+private struct OfflinePagesGroup: View {
+    @Bindable var settings: AppSettings
+    @State private var spaceUsed: Int?
+
+    var body: some View {
+        SettingsGroup {
+            SettingsToggle("Save pages for offline", isOn: $settings.savesOfflinePages,
+                           help: "Keeps a copy of each page you open, shown when it can't load because you have no connection. Full pages use up to \(OfflinePages.archiveBudget.formatted(.byteCount(style: .file))), plus up to \(OfflinePages.textBudget.formatted(.byteCount(style: .file))) of text-only copies; the oldest go first. Skips Incognito. Clearing history deletes those pages' copies, but not pages a tab keeps with Save Offline. Space used and Delete include those too.")
+            SettingsValue("Space used", spaceUsed.map { $0.formatted(.byteCount(style: .file)) } ?? "…")
+            // Tabs that keep pages with Save Offline keep saving the pages
+            // they show next.
+            SettingsClearRow(title: "Delete saved pages", options: [("Delete all", {
+                OfflinePages.shared.removeAll()
+                Task { spaceUsed = await OfflinePages.shared.spaceUsed() }
+            })])
+        }
+        .task { spaceUsed = await OfflinePages.shared.spaceUsed() }
     }
 }
 

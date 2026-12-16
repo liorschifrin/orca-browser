@@ -837,6 +837,15 @@ struct BrowserView: View {
                 ErrorView(error: error, retry: tab.retryFailedLoad) { url in
                     store.open(SearchSubmission(text: "", url: url))
                 }
+            } else if tab.showsNoConnection, !isSwitching {
+                NoConnectionNotice()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 12)
+                    .transition(.opacity)
+            } else if let copy = tab.offlineCopy, !isSwitching {
+                OfflineCopyBadge(copy: copy, retry: tab.reload)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 12)
             }
         }
         .frame(width: frame.width, height: frame.height)
