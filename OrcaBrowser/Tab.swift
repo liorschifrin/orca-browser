@@ -422,10 +422,21 @@ final class Tab: Identifiable {
         if urlChanged || historyTitles.current != url {
             historyTitles.arrive(at: url)
             HistoryStore.deferVisit(url, title: nil, isNew: true)
-        } else if titleChanged, let title {
+            nameMediaViewer(url)
+        } else if titleChanged, let title, XPostTitle.post(forMediaViewer: url) == nil {
             for address in historyTitles.named(title) {
                 HistoryStore.deferVisit(address, title: title, isNew: false)
             }
+        }
+    }
+
+    /// X's photo and video viewer keeps the title of the page under it
+    /// ("Home / X"), so its page titles are ignored and its post names it.
+    private func nameMediaViewer(_ url: URL) {
+        guard let post = XPostTitle.post(forMediaViewer: url) else { return }
+        Task { @MainActor in
+            guard let title = await XPostTitle.lookUp(post) else { return }
+            HistoryStore.deferVisit(url, title: title, isNew: false)
         }
     }
 
