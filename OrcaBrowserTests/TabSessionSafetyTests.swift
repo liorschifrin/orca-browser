@@ -123,6 +123,47 @@ struct TabSessionSafetyTests {
             let asides = try FileManager.default.contentsOfDirectory(atPath: storage.root.path(percentEncoded: false))
                 .filter { $0.hasPrefix("Tabs.unreadable-") }
             #expect(asides.isEmpty)
+            // Saving works as usual.
+            let fresh = tab("first-session")
+            defer { fresh.teardown() }
+            TabPersistence.save(tabs: [fresh], selectedID: fresh.id)
+            await TabPersistence.waitForDiskForTesting()
+            #expect(await TabPersistence.loadStartup().tabs.map(\.id) == [fresh.id])
+        }
+    }
+
+    @Test func onlyAFileThatIsCertainlyNotThereCountsAsMissing() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        guard case .missing = DiskRead(folder.appending(path: "absent.json")) else {
+            Issue.record("A missing file should read as missing")
+            return
+        }
+        // A folder where the file should be is there, but can't be read.
+        let blocking = folder.appending(path: "session.json", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: blocking, withIntermediateDirectories: true)
+        guard case .failed = DiskRead(blocking) else {
+            Issue.record("An unreadable file should read as failed")
+            return
+        }
+    }
+
+    @Test func aSessionThatExistsButWontReadIsNeverTreatedAsMissing() async throws {
+        try await isolated { storage in
+            // session.json is there but reading it fails (not "no such file").
+            let blocking = storage.tabs.appending(path: "session.json", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: blocking, withIntermediateDirectories: true)
+            try Data("history".utf8).write(to: storage.tabs.appending(path: "\(UUID().uuidString).state"))
+            #expect(await TabPersistence.loadStartup().tabs.isEmpty)
+            let fresh = tab("while-unreadable")
+            defer { fresh.teardown() }
+            TabPersistence.save(tabs: [fresh], selectedID: fresh.id)
+            await TabPersistence.waitForDiskForTesting()
+            // Nothing pruned: the old tab's history is still there.
+            let states = try FileManager.default.contentsOfDirectory(atPath: storage.tabs.path(percentEncoded: false))
+                .filter { $0.hasSuffix(".state") }
+            #expect(states.count == 1)
         }
     }
 

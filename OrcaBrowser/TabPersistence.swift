@@ -25,9 +25,48 @@ nonisolated enum StorageRoot {
     #if DEBUG
     nonisolated(unsafe) static var testing: URL?
     static var url: URL { testing ?? .applicationSupportDirectory }
+    /// Disk operations tests make fail.
+    nonisolated(unsafe) static var fault: (@Sendable (DiskOperation, URL) -> Bool)?
     #else
     static var url: URL { .applicationSupportDirectory }
     #endif
+
+    nonisolated enum DiskOperation: Sendable { case read, write, move }
+
+    static func fails(_ operation: DiskOperation, _ url: URL) -> Bool {
+        #if DEBUG
+        fault?(operation, url) == true
+        #else
+        false
+        #endif
+    }
+}
+
+/// A file read where only a file that is certainly not there counts as
+/// missing. `fileExists` can say no when it merely can't tell (its data
+/// protected, say), so it is never asked first.
+nonisolated enum DiskRead {
+    case missing
+    case data(Data)
+    case failed(any Error)
+
+    init(_ url: URL) {
+        do {
+            if StorageRoot.fails(.read, url) { throw CocoaError(.fileReadUnknown) }
+            self = .data(try Data(contentsOf: url))
+        } catch {
+            self = Self.isNotFound(error) ? .missing : .failed(error)
+        }
+    }
+
+    private static func isNotFound(_ error: any Error) -> Bool {
+        let error = error as NSError
+        if error.domain == NSCocoaErrorDomain, error.code == NSFileReadNoSuchFileError { return true }
+        if error.domain == NSPOSIXErrorDomain, error.code == Int(ENOENT) { return true }
+        return (error.userInfo[NSUnderlyingErrorKey] as? NSError).map {
+            $0.domain == NSPOSIXErrorDomain && $0.code == Int(ENOENT)
+        } ?? false
+    }
 }
 
 nonisolated private struct SavedSession: Codable, Sendable {
@@ -75,20 +114,21 @@ enum TabPersistence {
                 sessionIsUnreadable = false
                 archiveList = nil
                 keptInArchive = []
-                if FileManager.default.fileExists(atPath: sessionFile.path(percentEncoded: false)) {
-                    if let data = try? readFile(sessionFile) {
-                        if let session = try? JSONDecoder().decode(SavedSession.self, from: data) {
-                            result.tabs = session.tabs
-                            result.selectedID = session.selectedID
-                            result.splits = session.splits ?? []
-                        } else {
-                            setAsideUnreadableSession()
-                        }
+                switch DiskRead(sessionFile) {
+                case .missing:
+                    break
+                case .data(let data):
+                    if let session = try? JSONDecoder().decode(SavedSession.self, from: data) {
+                        result.tabs = session.tabs
+                        result.selectedID = session.selectedID
+                        result.splits = session.splits ?? []
                     } else {
-                        // Not readable just now (its data protected, a disk
-                        // error): left exactly as it is for the next launch.
-                        sessionIsUnreadable = true
+                        setAsideUnreadableSession()
                     }
+                case .failed:
+                    // Not readable just now (its data protected, a disk
+                    // error): left exactly as it is for the next launch.
+                    sessionIsUnreadable = true
                 }
                 result.files = Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? [])
                 result.archived = migrateClosedTabs(into: TabArchive.shared.loadSettingAsideUnreadable())
@@ -340,20 +380,16 @@ enum TabPersistence {
     /// Writes `data` to `url` atomically; false if it isn't there.
     @discardableResult
     nonisolated private static func writeFile(_ data: Data?, to url: URL) -> Bool {
-        #if DEBUG
-        if fault?(.write, url) == true { return false }
-        #endif
-        guard let data else { return false }
+        guard let data, !StorageRoot.fails(.write, url) else { return false }
         return (try? data.write(to: url, options: .atomic)) != nil
     }
 
     #if DEBUG
-    /// Tests make chosen writes fail. Only touched on `queue`.
-    nonisolated enum DiskOperation: Sendable { case read, write, move }
-    nonisolated(unsafe) private static var fault: (@Sendable (DiskOperation, URL) -> Bool)?
+    /// Tests make chosen disk operations fail. Set on `queue`.
+    typealias DiskOperation = StorageRoot.DiskOperation
 
     static func injectFaultsForTesting(_ fails: (@Sendable (DiskOperation, URL) -> Bool)?) {
-        queue.sync { fault = fails }
+        queue.sync { StorageRoot.fault = fails }
     }
 
     static func failWritesForTesting(_ fails: (@Sendable (URL) -> Bool)?) {
@@ -390,22 +426,9 @@ enum TabPersistence {
         let stamp = Int(Date.now.timeIntervalSince1970)
         let aside = directory.deletingLastPathComponent()
             .appending(path: "Tabs.unreadable-\(stamp)-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
-        #if DEBUG
-        if fault?(.move, directory) == true {
-            sessionIsUnreadable = true
-            return
-        }
-        #endif
-        if (try? FileManager.default.moveItem(at: directory, to: aside)) == nil {
+        if StorageRoot.fails(.move, directory) || (try? FileManager.default.moveItem(at: directory, to: aside)) == nil {
             sessionIsUnreadable = true
         }
-    }
-
-    nonisolated private static func readFile(_ url: URL) throws -> Data {
-        #if DEBUG
-        if fault?(.read, url) == true { throw CocoaError(.fileReadUnknown) }
-        #endif
-        return try Data(contentsOf: url)
     }
 
     // MARK: - Archived tabs
