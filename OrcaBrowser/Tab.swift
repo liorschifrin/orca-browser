@@ -927,7 +927,11 @@ final class Tab: Identifiable {
                 _ = try await view.callAsyncJavaScript(
                     OfflinePages.replaceDocumentScript, arguments: ["html": html], contentWorld: .defaultClient
                 )
-            } catch { return }
+            } catch {
+                // Still the full copy: keep its text for the next try.
+                if webView === view, offlineCopy?.isTextOnly == false, offlineBackup == nil { offlineBackup = backup }
+                return
+            }
             // Still the same copy showing, now as its text.
             guard webView === view, offlineCopy?.isTextOnly == false, !view.isLoading else { return }
             let copy = OfflinePages.Copy(savedAt: backup.savedAt, isTextOnly: true)
