@@ -183,8 +183,15 @@ final class BrowserStore {
         }
     }
 
-    /// Switches to the tab whose video you came back to, sliding it in.
+    /// Switches to the tab whose video you came back to, sliding it in. Only
+    /// a tab of the space on screen: a normal tab's video doesn't open inside
+    /// the incognito window, so it goes quiet there like any page left behind.
+    /// A closed tab is let go of.
     private func returnToVideo(in tab: Tab) {
+        guard tabs.contains(where: { $0.id == tab.id }) else {
+            tab.pauseVideos()
+            return
+        }
         guard !visibleTabs.contains(where: { $0.id == tab.id }) else { return }
         slide = Slide(incoming: tab.id, outgoing: selectedTabID)
         // The picture in picture window is already on its way back.
@@ -193,7 +200,7 @@ final class BrowserStore {
 
     /// You tapped "return to app" in the picture in picture window.
     private func pictureInPictureRestoreTapped() {
-        guard let tab = tabs.first(where: \.isInPictureInPicture) else { return }
+        guard let tab = tabs.first(where: { $0.isInPictureInPicture && $0.isLoaded }) else { return }
         tab.pictureInPictureRestoreTapped()
         returnToVideo(in: tab)
     }
@@ -229,8 +236,10 @@ final class BrowserStore {
     }
 
     /// Unloads tabs beyond the most recent few, and ones left alone too long.
-    /// The tabs on screen are never unloaded. A held link's page has a web view
-    /// of its own, so it takes a place too, and goes before its tab does.
+    /// The tabs on screen are never unloaded, nor is one whose video is in
+    /// picture in picture, which plays on from its page and takes a place
+    /// first. A held link's page has a web view of its own, so it takes a
+    /// place too, and goes before its tab does.
     func enforceMemoryPolicy() {
         let now = Date.now
         guard let selected = selectedTab else { return }
@@ -245,9 +254,10 @@ final class BrowserStore {
         }
         let others = tabs
             .filter { $0.isLoaded && !$0.isBlank && !visibleIDs.contains($0.id) }
-            .sorted { $0.recency > $1.recency }
+            .sorted { ($0.isInPictureInPicture ? 1 : 0, $0.recency) > ($1.isInPictureInPicture ? 1 : 0, $1.recency) }
         for tab in others {
-            if places >= Self.liveTabLimit || now.timeIntervalSince(tab.lastViewed) > Self.idleLimit {
+            if !tab.isInPictureInPicture,
+               places >= Self.liveTabLimit || now.timeIntervalSince(tab.lastViewed) > Self.idleLimit {
                 tab.unload()
                 continue
             }
