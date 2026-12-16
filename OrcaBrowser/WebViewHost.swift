@@ -263,7 +263,7 @@ enum LinkPress {
         // X opens a post from a tap anywhere on it, but the post itself isn't
         // a link. Its own address is its first status link (the timestamp);
         // a quoted post is an article inside it with its own.
-        const isX = /(^|\.)(x|twitter)\.com$/.test(location.hostname);
+        const isX = /(^|\\.)(x|twitter)\\.com$/.test(location.hostname);
         const controls = 'button, [role="button"], input, textarea, select, label, video, [contenteditable=""], [contenteditable="true"]';
         const postFor = event => {
             if (!isX) return null;
@@ -273,7 +273,7 @@ enum LinkPress {
                 if (node.tagName !== 'ARTICLE') continue;
                 for (const link of node.querySelectorAll('a[href]')) {
                     if (link.closest('article') !== node) continue;
-                    if (/^\/[^/]+\/status\/\d+\/?$/.test(link.pathname)) return { area: node, href: link.href };
+                    if (/^\\/[^/]+\\/status\\/\\d+\\/?$/.test(link.pathname)) return { area: node, href: link.href };
                 }
                 return null;
             }
