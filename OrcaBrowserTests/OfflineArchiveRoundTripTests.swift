@@ -152,11 +152,19 @@ struct OfflineArchiveRoundTripTests {
         let text = try await tab.webView?.evaluateJavaScript("document.body.innerText") as? String
         #expect(text?.contains("Hello offline") == true)
 
+        // A form that couldn't be sent says so, rather than leaving the page.
+        tab.mainFrameRequestIsGET = false
+        tab.pageDidFail(offline(URL(string: "https://orca-offline-test.invalid/form")!), navigation: nil, beforeCommit: true)
+        #expect(tab.loadError?.failedURL?.lastPathComponent == "form")
+        #expect(tab.loadError?.retriesSafely == false)
+        tab.mainFrameRequestIsGET = true
+
         // A site that's down, with a connection, still says so.
         tab.pageDidFail(NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost,
                                 userInfo: [NSURLErrorFailingURLErrorKey: URL(string: "https://orca-offline-test.invalid/down")!]),
                         navigation: nil, beforeCommit: true)
         #expect(tab.loadError?.coversPage == true)
+        #expect(tab.loadError?.failedURL?.lastPathComponent == "down")
         tab.teardown()
     }
 }

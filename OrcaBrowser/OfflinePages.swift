@@ -83,8 +83,11 @@ final class OfflinePages {
         guard !isIncognito, savesCopy || tabID != nil,
               let url = view.url, Self.isSaveable(url), !view.isLoading else { return }
         let key = Self.key(for: url)
-        if !force, let last = lastSaved[key], Date.now.timeIntervalSince(last) < Self.resaveInterval { return }
-        lastSaved[key] = .now
+        // Per destination: another tab saving this page a moment ago doesn't
+        // keep it among this tab's files.
+        let throttleKey = tabID.map { "\($0.uuidString) \(key)" } ?? key
+        if !force, let last = lastSaved[throttleKey], Date.now.timeIntervalSince(last) < Self.resaveInterval { return }
+        lastSaved[throttleKey] = .now
 
         let archive = await withCheckedContinuation { continuation in
             view.createWebArchiveData { continuation.resume(returning: try? $0.get()) }
@@ -128,8 +131,13 @@ final class OfflinePages {
            isLikelyReplacement(old: old.text.count, new: text?.text.count ?? 0) {
             return
         }
-        if let archive { try? archive.write(to: archiveFile, options: .atomic) }
-        if let textData { try? textData.write(to: textFile, options: .atomic) }
+        if let archive {
+            try? archive.write(to: archiveFile, options: .atomic)
+        }
+        if let textData, (try? textData.write(to: textFile, options: .atomic)) != nil, archive == nil {
+            // An older full copy would show instead of this newer text.
+            try? FileManager.default.removeItem(at: archiveFile)
+        }
     }
 
     /// True when a page with `new` characters of text shouldn't replace a
@@ -202,6 +210,20 @@ final class OfflinePages {
         generation += 1
         queue.async {
             for file in TabPersistence.keptOfflineFiles(for: tabID) { try? FileManager.default.removeItem(at: file) }
+        }
+    }
+
+    /// Keeps the copy of `url` that's showing among a tab's files, for Save
+    /// Offline turned on while it shows. Its saved time stays as it was.
+    func keep(_ url: URL, for tabID: UUID) {
+        let key = Self.key(for: url)
+        let copies = [(file(key, "webarchive"), "\(key).webarchive"), (file(key, "json"), "\(key).json")]
+        queue.async {
+            for (source, name) in copies where FileManager.default.fileExists(atPath: source.path(percentEncoded: false)) {
+                let destination = TabPersistence.keptOfflineFile(for: tabID, name)
+                guard !FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)) else { continue }
+                try? FileManager.default.copyItem(at: source, to: destination)
+            }
         }
     }
 

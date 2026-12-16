@@ -145,6 +145,9 @@ final class Tab: Identifiable {
     /// The page showing asked not to be stored (`Cache-Control: no-store`),
     /// so it isn't saved for offline unless Save Offline is on.
     @ObservationIgnored var pageForbidsStorage = false
+    /// The same, from the main-frame response of a page not yet showing. It
+    /// becomes `pageForbidsStorage` only if that page arrives.
+    @ObservationIgnored var committingForbidsStorage = false
     /// The tab's history entries that are saved copies, so going Back or
     /// Forward to one still shows it as a copy.
     @ObservationIgnored private var offlineItems: [(item: WKBackForwardListItem, copy: OfflinePages.Copy)] = []
@@ -920,9 +923,13 @@ final class Tab: Identifiable {
             guard let self, let view, webView === view, offlineCopy?.isTextOnly == false,
                   OfflinePages.isLikelyReplacement(old: backup.text.count, new: shown?.last?.count ?? 0) else { return }
             let html = OfflinePages.textPage(title: backup.title, text: backup.text)
-            _ = try? await view.callAsyncJavaScript(
-                OfflinePages.replaceDocumentScript, arguments: ["html": html], contentWorld: .defaultClient
-            )
+            do {
+                _ = try await view.callAsyncJavaScript(
+                    OfflinePages.replaceDocumentScript, arguments: ["html": html], contentWorld: .defaultClient
+                )
+            } catch { return }
+            // Still the same copy showing, now as its text.
+            guard webView === view, offlineCopy?.isTextOnly == false, !view.isLoading else { return }
             let copy = OfflinePages.Copy(savedAt: backup.savedAt, isTextOnly: true)
             offlineCopy = copy
             if let item = view.backForwardList.currentItem, let index = offlineItems.firstIndex(where: { $0.item === item }) {
@@ -966,7 +973,14 @@ final class Tab: Identifiable {
     func setKeepsOffline(_ keep: Bool) {
         guard !isIncognito, !fileOwner.isPeek, keep != keepsOffline else { return }
         keepsOffline = keep
-        if keep { saveOfflineCopy(now: true) } else { OfflinePages.shared.removeKept(for: id) }
+        if !keep {
+            OfflinePages.shared.removeKept(for: id)
+        } else if offlineCopy != nil, let url = offlineCopyURL ?? url {
+            // A saved copy is showing: keep that one, as it was saved.
+            OfflinePages.shared.keep(url, for: id)
+        } else {
+            saveOfflineCopy(now: true)
+        }
         onChange?()
     }
 
@@ -1008,6 +1022,9 @@ final class Tab: Identifiable {
     /// The first bytes of a new page arrived, i.e. the old page is about to
     /// be replaced. A good moment to drop any old error.
     func pageDidCommit(_ navigation: WKNavigation? = nil) {
+        // What the arriving page's response said, not one that never arrived.
+        pageForbidsStorage = committingForbidsStorage
+        committingForbidsStorage = false
         // A page arrived: a saved copy still being read is out of date.
         if pendingOfflineCopy?.navigation !== navigation { offlineTask?.cancel() }
         let item = webView?.backForwardList.currentItem
@@ -1217,7 +1234,7 @@ final class Tab: Identifiable {
         if !isIncognito, !isPageShowing, mainFrameRequestIsGET, OfflinePages.isUnreachable(nsError), let failedURL,
            OfflinePages.shared.hasCopy(of: failedURL, keptFor: keepsOffline ? id : nil) {
             showOfflineCopy(of: failedURL, otherwise: error)
-        } else if error.coversPage, OfflinePages.isOffline(nsError) {
+        } else if error.coversPage, mainFrameRequestIsGET, OfflinePages.isOffline(nsError) {
             // A link tapped, or a reload, with no connection: the page
             // showing stays, rather than an error covering it.
             flashNoConnection()

@@ -250,7 +250,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         let cacheControl = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Cache-Control") ?? ""
         let forbids = cacheControl.lowercased().contains("no-store")
         if response.isForMainFrame {
-            tab?.pageForbidsStorage = forbids
+            tab?.committingForbidsStorage = forbids
         } else if forbids {
             tab?.pageForbidsStorage = true
         }
