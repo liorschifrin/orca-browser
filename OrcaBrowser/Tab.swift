@@ -847,8 +847,24 @@ final class Tab: Identifiable {
     /// Pauses a video on the page, unless it's in picture in picture. Used when
     /// you switch away from the tab.
     func pauseVideos() {
-        runInPlayers("window.__orcaPauseVideos?.()")
+        runInPlayers(Self.pauseScript)
+        // Other sites' pages report a video only once it counts, but may be
+        // playing one that doesn't yet.
+        webView?.callAsyncJavaScript(Self.pauseScript, arguments: [:], in: nil, in: SiteVideoControl.world) { _ in }
     }
+
+    /// Pauses other sites' videos when you leave the app, unless they're in
+    /// picture in picture. YouTube's are left to their own background rules.
+    func pauseSiteVideos() {
+        webView?.callAsyncJavaScript(Self.pauseScript, arguments: [:], in: nil, in: SiteVideoControl.world) { _ in }
+        // And in the players inside the page.
+        for frame in embeds.players.map(\.frame)
+        where frame.info?.isMainFrame == false && frame.world.name == SiteVideoControl.world.name {
+            webView?.callAsyncJavaScript(Self.pauseScript, arguments: [:], in: frame.info, in: frame.world) { _ in }
+        }
+    }
+
+    private static let pauseScript = "window.__orcaPauseVideos?.()"
 
     func pageDidFinish() {
         if isRestoring {

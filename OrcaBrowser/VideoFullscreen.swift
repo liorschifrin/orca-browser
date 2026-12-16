@@ -7,6 +7,11 @@ import WebKit
 /// fight: it turned to landscape, then fell back to portrait at the slightest
 /// tilt. Instead the app allows landscape while a page reports a video in
 /// fullscreen, and asks for portrait again when the last one closes.
+///
+/// Turning sideways turns the whole app, pages included, but they keep their
+/// portrait size meanwhile (`holdsPageSize`). Laid out again for landscape, a
+/// feed like X's lost its place, scrolled far down, and took the fullscreen
+/// video's element away with the post it was in.
 enum VideoFullscreen {
     /// The script message handler pages report fullscreen changes to.
     nonisolated static let messageName = "orcaVideoFullscreen"
@@ -41,8 +46,25 @@ enum VideoFullscreen {
     static func changed(_ webView: WKWebView, active isActive: Bool) {
         let wasActive = !active.isEmpty
         if isActive { active.insert(ObjectIdentifier(webView)) } else { active.remove(ObjectIdentifier(webView)) }
-        if wasActive != !active.isEmpty { applyOrientations() }
+        guard wasActive != !active.isEmpty else { return }
+        applyOrientations()
+        if active.isEmpty {
+            // By then the app is upright again, and pages can take its size.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                NotificationCenter.default.post(name: pageSizeReleased, object: nil)
+            }
+        }
     }
+
+    /// Whether pages keep the size they had before a video went fullscreen: on
+    /// the iPhone, while one is, and while the app is still sideways after.
+    static func holdsPageSize(in window: UIWindow?) -> Bool {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return false }
+        return !active.isEmpty || window?.windowScene?.effectiveGeometry.interfaceOrientation.isLandscape == true
+    }
+
+    /// Posted once pages may take the app's size again.
+    static let pageSizeReleased = Notification.Name("OrcaVideoFullscreenPageSizeReleased")
 
     /// For a web view going away, which can't report the end of its fullscreen.
     static func forget(_ webView: WKWebView) {

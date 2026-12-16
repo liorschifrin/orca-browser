@@ -122,6 +122,8 @@ enum PlaybackControl {
             rate = body["rate"] as? Double ?? 1
             isAudio = body["isAudio"] as? Bool ?? false
             canScrub = body["scrubs"] as? Bool ?? false
+            hasCaptions = body["hasCaptions"] as? Bool ?? false
+            captionsOn = body["captionsOn"] as? Bool ?? false
             isMuted = body["muted"] as? Bool
             isLooping = body["loops"] as? Bool
             needsSound = body["needsSound"] as? Bool ?? false

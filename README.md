@@ -27,7 +27,7 @@ A fast, gesture-driven web browser for iPhone, built with SwiftUI and WebKit. In
 - **X** – links and buttons never jump to the X app, and the app pop-up is dismissed (Keep X in Orca in Settings). Public posts and the replies X makes available can be read without signing in; X may limit the remaining replies.
 - **X and Reddit** – the playback controls below, plus a scrubber, sound and repeat. In their feeds they appear as soon as a video starts by itself, and follow whichever one is playing.
 - **SoundCloud** – play/pause, back/forward 10 seconds, speed and a scrubber above the bottom bar while you listen.
-- **Other sites with video** – play/pause, back/forward 10 seconds, speed, picture in picture and fullscreen above the bottom bar, once a video plays with sound or you tap it.
+- **Other sites with video** – play/pause, back/forward 10 seconds, speed, picture in picture and fullscreen above the bottom bar, once a video plays with sound or you tap it. A captions button appears when the video has subtitles (many of X's do). Switching tabs or leaving the app pauses the video, unless it's in picture in picture.
 
 
 ## Building

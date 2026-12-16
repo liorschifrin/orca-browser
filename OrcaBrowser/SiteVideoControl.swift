@@ -18,6 +18,14 @@ import WebKit
 ///
 /// SoundCloud's tracks count too, with a scrubber but none of the buttons that
 /// need a picture.
+///
+/// A video with subtitles, as many of X's have, gets a captions button, and
+/// the choice carries over too. X loads a video's subtitles only once they're
+/// turned on.
+///
+/// Switching to another tab or leaving the app pauses the videos, as YouTube's
+/// do, except one in picture in picture or fullscreen (which the system may be
+/// moving into picture in picture).
 enum SiteVideoControl {
     static let world = WKContentWorld.world(name: "OrcaSiteVideo")
 
@@ -96,6 +104,7 @@ enum SiteVideoControl {
       let chosenRate = null;
       let wantsSound = null;
       let loops = null;
+      let wantsCaptions = null;
       // How often each video was given sound: a page may mute it again while it
       // loads, but one that insists gets its way.
       const soundGiven = new WeakMap();
@@ -119,6 +128,19 @@ enum SiteVideoControl {
       }, { threshold: [0, 0.3] });
 
       const canSound = video => video.audioTracks?.length !== 0;
+      const captionTracks = video =>
+        [...(video.textTracks || [])].filter(track => track.kind === 'subtitles' || track.kind === 'captions');
+      const captionsShowing = video => captionTracks(video).some(track => track.mode === 'showing');
+      // On, in your language where there's a choice.
+      const showCaptions = (video, on) => {
+        const tracks = captionTracks(video);
+        if (on && tracks.length && !captionsShowing(video)) {
+          const language = navigator.language.toLowerCase().split('-')[0];
+          const mine = tracks.find(track => track.language.toLowerCase().split('-')[0] === language);
+          (mine || tracks[0]).mode = 'showing';
+        }
+        if (!on) for (const track of tracks) if (track.mode === 'showing') track.mode = 'disabled';
+      };
       const hasSound = video => !video.muted && video.volume > 0 && canSound(video);
       const started = video => { startedAt.set(video, ++starts); };
       const watch = video => {
@@ -145,6 +167,13 @@ enum SiteVideoControl {
           report();
         });
         for (const type of ['pause', 'ratechange']) video.addEventListener(type, report);
+        // A player adds its subtitles once the video starts.
+        video.textTracks?.addEventListener('addtrack', report);
+        video.textTracks?.addEventListener('change', () => {
+          // The page's own captions button counts as picking them too.
+          if (video === current && sinceTap() < 1000 && wantsCaptions !== null) wantsCaptions = captionsShowing(video);
+          report();
+        });
         for (const type of ['timeupdate', 'seeked', 'durationchange']) {
           video.addEventListener(type, () => { if (video === current) reportClock(); });
         }
@@ -153,6 +182,7 @@ enum SiteVideoControl {
       const apply = video => {
         if (chosenRate !== null && video.playbackRate !== chosenRate) video.playbackRate = chosenRate;
         if (loops !== null) video.loop = loops;
+        if (wantsCaptions !== null) showCaptions(video, wantsCaptions);
       };
 
       const findCurrent = () => {
@@ -193,10 +223,13 @@ enum SiteVideoControl {
         if (video !== current) {
           current = video;
           if (video) apply(video);
+        } else if (video && wantsCaptions !== null && captionsShowing(video) !== wantsCaptions) {
+          showCaptions(video, wantsCaptions);
         }
         const state = { available: !!video, embedId, isSite: true };
         if (video) {
-          Object.assign(state, { paused: video.paused, rate: video.playbackRate, onScreen: isInView(video) });
+          Object.assign(state, { paused: video.paused, rate: video.playbackRate, onScreen: isInView(video),
+                                 hasCaptions: captionTracks(video).length > 0, captionsOn: captionsShowing(video) });
           if (isTrack(video)) Object.assign(state, { scrubs: true, isAudio: true });
           if (isFeedSite) {
             const given = soundGiven.get(video) || { count: 0, time: -Infinity };
@@ -252,6 +285,10 @@ enum SiteVideoControl {
           if (!muted && video.volume === 0) video.volume = 1;
         }),
         setLooping: looping => withVideo(video => { loops = looping; apply(video); }),
+        toggleCaptions: () => withVideo(video => {
+          wantsCaptions = !captionsShowing(video);
+          showCaptions(video, wantsCaptions);
+        }),
         pictureInPicture: () => withVideo(video => {
           if (video.webkitSupportsPresentationMode?.('picture-in-picture')) {
             video.webkitSetPresentationMode('picture-in-picture');
@@ -263,6 +300,12 @@ enum SiteVideoControl {
       // The app calls this when you come back to a tab whose video is floating.
       window.__orcaExitPictureInPicture = () => {
         for (const video of allVideos()) if (isFloating(video)) video.webkitSetPresentationMode('inline');
+      };
+      // The app calls this when you switch to another tab or leave the app.
+      window.__orcaPauseVideos = () => {
+        for (const video of allVideos()) {
+          if (!video.paused && !isFloating(video) && !video.webkitDisplayingFullscreen) video.pause();
+        }
       };
 
       // Most pages have no video, so the checks start with the first sign of one.

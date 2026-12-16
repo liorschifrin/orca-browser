@@ -288,6 +288,10 @@ struct BrowserView: View {
                 Translation.forgetChromeAvailability()
             } else {
                 HoldMenu.shared.dismiss()
+                // Already on the way out: by the time the app is in the
+                // background its pages are hidden, and X plays its video again
+                // when the page shows.
+                for tab in store.visibleTabs { tab.pauseSiteVideos() }
                 // The incognito window never survives leaving the app: coming
                 // back shows the last normal tab, as if it had never existed.
                 if scenePhase == .background { lockIncognito() }

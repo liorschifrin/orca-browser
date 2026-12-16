@@ -113,6 +113,14 @@ class WebViewContainer: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         clipsToBounds = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(pageSizeReleased), name: VideoFullscreen.pageSizeReleased, object: nil
+        )
+    }
+
+    @objc private func pageSizeReleased() {
+        setNeedsLayout()
+        webView?.safeAreaInsetsDidChange()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -138,6 +146,8 @@ class WebViewContainer: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard let webView, webView.frame != bounds else { return }
+        // Sideways for a fullscreen video: the page keeps its size.
+        if VideoFullscreen.holdsPageSize(in: window) { return }
         let isResize = webView.frame.size != bounds.size && !webView.frame.isEmpty
         webView.frame = bounds
         if isResize { onResize?() }
@@ -171,8 +181,16 @@ final class PageWebView: WKWebView {
         }
     }
 
+    /// The insets from before a video went fullscreen, which the page keeps
+    /// while the app is sideways (`VideoFullscreen.holdsPageSize`).
+    private var uprightSafeArea: UIEdgeInsets?
+
     override var safeAreaInsets: UIEdgeInsets {
-        ignoresSafeArea ? .zero : super.safeAreaInsets
+        if ignoresSafeArea { return .zero }
+        if VideoFullscreen.holdsPageSize(in: window), let uprightSafeArea { return uprightSafeArea }
+        let insets = super.safeAreaInsets
+        uprightSafeArea = insets
+        return insets
     }
 }
 

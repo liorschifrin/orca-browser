@@ -26,8 +26,9 @@ struct PlaybackBar: View {
 
     private func buttons(_ state: PlaybackControl.State) -> some View {
         HStack(spacing: 4) {
-            if !state.isSite {
-                qualityButton(state)
+            if !state.isSite { qualityButton(state) }
+            // Other sites' videos only when they have subtitles.
+            if !state.isSite || state.hasCaptions {
                 symbol(state.captionsOn ? "captions.bubble.fill" : "captions.bubble", name: "Captions",
                        isOn: state.captionsOn) {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
