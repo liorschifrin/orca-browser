@@ -834,7 +834,9 @@ struct BrowserView: View {
             } else if tab.isBlank {
                 StartView()
             } else if let error = tab.loadError {
-                ErrorView(error: error, retry: tab.retryFailedLoad)
+                ErrorView(error: error, retry: tab.retryFailedLoad) { url in
+                    store.open(SearchSubmission(text: "", url: url))
+                }
             }
         }
         .frame(width: frame.width, height: frame.height)
@@ -862,6 +864,7 @@ struct BrowserView: View {
                         onShowTabs: openSwitcher,
                         tabsMenu: { tabsMenu },
                         onShowBuildNotes: { isShowingBuildNotes = true },
+                        onNetworkSignIn: { store.open(SearchSubmission(text: "", url: NetworkStatus.signInURL)) },
                         onVoiceSearch: openVoiceQuery
                     )
                     // Put the address strip just above the physical bottom edge.

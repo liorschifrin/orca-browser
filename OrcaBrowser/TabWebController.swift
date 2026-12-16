@@ -233,6 +233,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             prepareUserAgent(for: url) { ready in decisionHandler(ready ? Self.allowWithoutApps : .cancel) }
             return
         }
+        if isMainFrame {
+            tab?.mainFrameRequestIsGET = action.request.httpMethod?.uppercased() ?? "GET" == "GET"
+        }
         decisionHandler(Self.allowWithoutApps)
     }
 

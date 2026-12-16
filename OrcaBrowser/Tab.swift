@@ -129,6 +129,8 @@ final class Tab: Identifiable {
     @ObservationIgnored private var crashedRepeatedly = false
     /// This web view has shown a page, which stays behind a failed load.
     @ObservationIgnored private var hasCommittedPage = false
+    /// Whether the latest page request was a GET, for `LoadError.retriesSafely`.
+    @ObservationIgnored var mainFrameRequestIsGET = true
 
     /// True from the moment a web view is re-created for an unloaded tab until
     /// its page shows up. The browser covers the gap with the card's picture.
@@ -157,6 +159,11 @@ final class Tab: Identifiable {
         /// The load failed before replacing the page, which is still there
         /// behind the error. Back and Reload return to it.
         var coversPage = false
+        /// Set for failures that came from the connection rather than the site.
+        var connectionProblem: URLError.Code?
+        /// The failed request was a plain page load, so loading its address
+        /// again is the same request. A form that sent data isn't.
+        var retriesSafely = true
     }
 
     @ObservationIgnored private var requestedWebURL: URL?
@@ -378,6 +385,9 @@ final class Tab: Identifiable {
         if let title, !title.isEmpty { return title }
         return "New Tab"
     }
+
+    /// The page came over plain http, so it isn't encrypted.
+    var isNotSecure: Bool { url?.scheme?.lowercased() == "http" }
 
     /// True while the tab is showing a YouTube page.
     var isYouTube: Bool { url.map(Self.isYouTube) ?? false }
@@ -816,6 +826,7 @@ final class Tab: Identifiable {
     }
 
     func pageDidFinish() {
+        NetworkStatus.shared.pageDidLoad()
         if isRestoring {
             restoreNavigationFinished = true
             finishRestoringIfVisible()
@@ -982,6 +993,8 @@ final class Tab: Identifiable {
         restoreFinishTask?.cancel()
         restoreFinishTask = nil
         endRestoring()
+        let code = nsError.domain == NSURLErrorDomain ? URLError.Code(rawValue: nsError.code) : nil
+        let connectionProblem = code.flatMap { $0.isConnectionProblem ? $0 : nil }
         loadError = LoadError(
             message: nsError.localizedDescription,
             failedURL: AppSettings.shared.keepsXInBrowser
@@ -994,8 +1007,11 @@ final class Tab: Identifiable {
                 NSURLErrorNetworkConnectionLost, NSURLErrorCannotConnectToHost,
                 NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(nsError.code)
                 ? "wifi.exclamationmark" : "exclamationmark.triangle",
-            coversPage: beforeCommit && hasCommittedPage
+            coversPage: beforeCommit && hasCommittedPage,
+            connectionProblem: connectionProblem,
+            retriesSafely: mainFrameRequestIsGET
         )
+        if connectionProblem != nil { NetworkStatus.shared.pageFailedToConnect() }
     }
 
     /// Keep a web destination for retry instead of an app URL from a redirect.
