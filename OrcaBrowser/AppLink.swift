@@ -25,3 +25,40 @@ enum AppLink {
         return components.url
     }
 }
+
+/// A recent tap in the page, which lets what it started switch to another app
+/// without asking. A tap leads to an app link through a redirect or the page's
+/// own script, so it counts for a few seconds, until the next page arrives or
+/// the load it started fails.
+struct LinkTap {
+    static let lifetime: TimeInterval = 5
+    private var time: Date?
+
+    /// A tap in a frame (an ad) doesn't count, and takes back an earlier tap
+    /// in the page.
+    mutating func record(fromPage: Bool, at now: Date = .now) { time = fromPage ? now : nil }
+
+    mutating func clear() { time = nil }
+
+    /// A load that failed for good ended what the tap started, so the page
+    /// can't use the tap for something else. A load replaced by a newer one
+    /// (a redirect the browser rewrote, or the page's own script) passes the
+    /// tap on to it.
+    mutating func loadFailed(_ error: Error) {
+        if !Self.wasReplaced(error) { time = nil }
+    }
+
+    /// Whether a tap is still fresh enough to open an app; uses it up if so.
+    mutating func use(at now: Date = .now) -> Bool {
+        guard let time, now.timeIntervalSince(time) < Self.lifetime else { return false }
+        self.time = nil
+        return true
+    }
+
+    /// A cancelled or interrupted load was replaced by a newer one.
+    static func wasReplaced(_ error: Error) -> Bool {
+        let error = error as NSError
+        return (error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled)
+            || (error.domain == "WebKitErrorDomain" && error.code == 102)
+    }
+}

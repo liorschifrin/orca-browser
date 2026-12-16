@@ -191,9 +191,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         // Which frame asked. WebKit leaves it out for loads the app starts.
         let isFromPage = (action.sourceFrame as WKFrameInfo?)?.isMainFrame ?? true
         // A tap in a frame (an ad) takes back an earlier tap in the page.
-        if Self.isUserTap(action) { lastLinkTap = isFromPage ? .now : nil }
+        if Self.isUserTap(action) { linkTap.record(fromPage: isFromPage) }
         // Reloading or going back isn't a tap, even right after one.
-        if action.navigationType == .reload || action.navigationType == .backForward { lastLinkTap = nil }
+        if action.navigationType == .reload || action.navigationType == .backForward { linkTap.clear() }
         // Phone, email, App Store and other app links go to their app. Only
         // the page itself: an ad in a frame mustn't be able to switch apps
         // without asking, even by loading the link into the whole page.
@@ -309,7 +309,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         if webView.url.map(XNavigation.destinationKey) != recoveredXURL.map(XNavigation.destinationKey) { recoveredXURL = nil }
         tab?.pageDidCommit()
         // The tap led here; what this page does next is up to the page.
-        lastLinkTap = nil
+        linkTap.clear()
         // The YouTube countdown and Instagram settings may have changed since this web view
         // was made, and its user script still has the old ones.
         webView.evaluateJavaScript(
@@ -334,8 +334,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         let nsError = error as NSError
         // A cancelled or interrupted load was replaced by a newer one, which
         // a recovery here would undo.
-        let wasReplaced = (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled)
-            || (nsError.domain == "WebKitErrorDomain" && nsError.code == 102)
+        let wasReplaced = LinkTap.wasReplaced(error)
+        // A tap whose load failed can't let the page open an app later.
+        linkTap.loadFailed(error)
         if AppSettings.shared.keepsXInBrowser, !wasReplaced,
            let failed = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
            let url = XNavigation.webURL(forSafariURL: failed) {
@@ -348,6 +349,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
 
     /// Failure after the page had started arriving.
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        linkTap.loadFailed(error)
         tab?.pageDidFail(error, beforeCommit: false)
     }
 
@@ -359,11 +361,8 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
 
     // MARK: - App links
 
-    /// When a link was last tapped. A tap leads to an app link through a
-    /// redirect or the page's own script, so it counts for a few seconds,
-    /// until the next page arrives.
-    private var lastLinkTap: Date?
-    private static let tapLifetime: TimeInterval = 5
+    /// The last tap in the page, which lets what it started open an app.
+    private var linkTap = LinkTap()
 
     /// Whether a real touch started this navigation, including a page script
     /// that runs because of the touch. `.linkActivated` alone also covers a
@@ -385,8 +384,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         if AppSettings.shared.keepsXInBrowser,
            XNavigation.blocksAppLink(url, onPage: webView.backForwardList.currentItem?.url)
             || XNavigation.blocksAppLink(url, onPage: webView.url) { return }
-        if isFromPage, let lastLinkTap, Date.now.timeIntervalSince(lastLinkTap) < Self.tapLifetime {
-            self.lastLinkTap = nil
+        if isFromPage, linkTap.use() {
             UIApplication.shared.open(url)
             return
         }
@@ -440,7 +438,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             // A tap in a frame (an ad) doesn't count, and takes back an
             // earlier tap in the page.
             let isFromPage = (action.sourceFrame as WKFrameInfo?)?.isMainFrame ?? true
-            lastLinkTap = isFromPage ? .now : nil
+            linkTap.record(fromPage: isFromPage)
             // Loading the request here would lose which frame asked.
             if let url = action.request.url {
                 if AppSettings.shared.keepsXInBrowser, let webURL = XNavigation.webURL(forSafariURL: url) {
