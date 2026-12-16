@@ -713,6 +713,9 @@ final class Tab: Identifiable {
     /// video from the picture in picture window.
     @ObservationIgnored var onPictureInPictureReturn: (() -> Void)?
     @ObservationIgnored private(set) var isInPictureInPicture = false
+    /// Only one video is in picture in picture at a time, so only one tab
+    /// says so: a newer claim takes the flag from the older one.
+    @ObservationIgnored private static weak var pictureInPictureHolder: Tab?
 
     /// The page's video opened or closed picture in picture. Leaving it while
     /// the app is on screen and the video still plays is the "return to app"
@@ -722,6 +725,10 @@ final class Tab: Identifiable {
     func pictureInPictureChanged(active: Bool) {
         let wasActive = isInPictureInPicture
         isInPictureInPicture = active
+        if active {
+            if let older = Self.pictureInPictureHolder, older !== self { older.isInPictureInPicture = false }
+            Self.pictureInPictureHolder = self
+        }
         guard wasActive, !active else { return }
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
@@ -846,6 +853,8 @@ final class Tab: Identifiable {
     /// be replaced. A good moment to drop any old error.
     func pageDidCommit() {
         hasCommittedPage = true
+        // A new document: the old one's video, and its picture in picture, are gone.
+        isInPictureInPicture = false
         playback = PlaybackControl.State()
         sponsorTask?.cancel()
         sponsorTaskVideoID = nil
@@ -933,6 +942,8 @@ final class Tab: Identifiable {
             crashedRepeatedly = true
         }
         pageCrashed = true
+        // Its video went with it, and can't report leaving picture in picture.
+        isInPictureInPicture = false
         // The page is gone, so an error now has nothing behind it, and one
         // already over it can't go back to it.
         hasCommittedPage = false

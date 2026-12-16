@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WebKit
 @testable import OrcaBrowser
 
 @MainActor
@@ -123,5 +124,78 @@ struct PictureInPictureReturnTests {
         video.pictureInPictureChanged(active: true)
         tapRestore()
         #expect(store.selectedTabID == video.id)
+    }
+
+    @Test func aCrashedPageLeavesPictureInPicture() {
+        let (store, tabs) = store(pages: 3)
+        let (crashed, video) = (tabs[0], tabs[1])
+        defer { for tab in store.tabs { tab.teardown() } }
+        crashed.pictureInPictureChanged(active: true)
+        crashed.pageProcessDidTerminate()
+        #expect(!crashed.isInPictureInPicture)
+
+        crashed.lastViewed = .distantPast
+        store.enforceMemoryPolicy()
+        #expect(!crashed.isLoaded, "Unloaded like any page left alone")
+
+        store.select(crashed)
+        store.select(tabs[2])
+        video.pictureInPictureChanged(active: true)
+        tapRestore()
+        #expect(store.selectedTabID == video.id)
+    }
+
+    @Test func aNewDocumentLeavesPictureInPicture() {
+        let (store, tabs) = store(pages: 1)
+        defer { for tab in store.tabs { tab.teardown() } }
+        tabs[0].pictureInPictureChanged(active: true)
+        tabs[0].pageDidCommit()
+        #expect(!tabs[0].isInPictureInPicture)
+    }
+
+    @Test func onlyTheLatestVideoHoldsPictureInPicture() {
+        let (store, tabs) = store(pages: 5)
+        let (older, newer) = (tabs[0], tabs[1])
+        defer { for tab in store.tabs { tab.teardown() } }
+        store.select(older)
+        older.pictureInPictureChanged(active: true)
+        store.select(newer)
+        newer.pictureInPictureChanged(active: true)
+        #expect(!older.isInPictureInPicture && newer.isInPictureInPicture)
+
+        for tab in tabs.dropFirst(2) { store.select(tab) }
+        #expect(newer.isLoaded && !older.isLoaded, "Only the latest keeps its page")
+    }
+
+    @Test func onlyYouTubeFramesReportPictureInPicture() {
+        for host in ["youtube.com", "www.youtube.com", "M.YouTube.com", "www.youtube-nocookie.com"] {
+            #expect(BackgroundPlayback.isYouTubeHost(host), "\(host)")
+        }
+        for host in ["example.com", "notyoutube.com", "youtube.com.example.com", "youtube-nocookie.co", ""] {
+            #expect(!BackgroundPlayback.isYouTubeHost(host), "\(host)")
+        }
+    }
+
+    /// Loads an empty page as if from `site`, then has it claim picture in picture.
+    private func claimPictureInPicture(from site: String, in tab: Tab) async throws {
+        let view = try #require(tab.webView)
+        view.loadHTMLString("<html><body></body></html>", baseURL: URL(string: site)!)
+        for _ in 0..<50 where view.url?.host != URL(string: site)!.host || view.isLoading {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        _ = try await view.evaluateJavaScript(
+            "window.webkit.messageHandlers.\(BackgroundPlayback.pictureInPictureMessageName).postMessage({ active: true }); 0"
+        )
+        try await Task.sleep(for: .milliseconds(300))
+    }
+
+    @Test func anotherSiteCantClaimPictureInPicture() async throws {
+        let (store, tabs) = store(pages: 1)
+        defer { for tab in store.tabs { tab.teardown() } }
+        try await claimPictureInPicture(from: "https://example.com/", in: tabs[0])
+        #expect(!tabs[0].isInPictureInPicture)
+        // The same claim from a YouTube player is heard.
+        try await claimPictureInPicture(from: "https://www.youtube-nocookie.com/", in: tabs[0])
+        #expect(tabs[0].isInPictureInPicture)
     }
 }

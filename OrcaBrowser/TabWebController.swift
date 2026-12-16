@@ -120,7 +120,10 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         switch message.name {
         case BackgroundPlayback.pictureInPictureMessageName:
-            guard let body = message.body as? [String: Any], let active = body["active"] as? Bool else { return }
+            // Only YouTube's own frames, where the script runs; any other site
+            // could post here and keep its page from being unloaded.
+            guard BackgroundPlayback.isYouTubeHost(message.frameInfo.securityOrigin.host),
+                  let body = message.body as? [String: Any], let active = body["active"] as? Bool else { return }
             tab?.pictureInPictureChanged(active: active)
         case PlaybackControl.messageName:
             // Only YouTube's own page; any other site could post here.
