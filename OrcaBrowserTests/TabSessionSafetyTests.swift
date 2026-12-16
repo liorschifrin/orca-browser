@@ -169,6 +169,51 @@ struct TabSessionSafetyTests {
         // Not in the session on disk, so the archive on disk still has it.
         #expect(try TabArchive.shared.load().contains { $0.id == tab.id })
     }
+
+    @Test func closingATabWhileRestoringArchivesItWithUndo() async throws {
+        let store = BrowserStore()
+        store.open("https://example.com/closed-while-restoring")
+        let tab = try #require(store.selectedTab)
+        store.open("https://example.com/open-while-restoring")
+        defer {
+            store.save()
+            for tab in store.tabs { tab.teardown() }
+            if let left = store.archivedTabs.first(where: { $0.id == tab.id }) { try? store.deleteArchived(left) }
+        }
+        store.close(tab)
+        #expect(store.recentlyClosed == [tab.id])
+        #expect(!store.tabs.contains { $0.id == tab.id })
+
+        await store.restoreSession()
+        #expect(store.archivedTabs.first { $0.id == tab.id }?.reason == .closed)
+        await TabPersistence.waitForDiskForTesting()
+        #expect(try TabArchive.shared.load().contains { $0.id == tab.id })
+        await store.undoCloseAndWait()
+        #expect(store.tabs.contains { $0.id == tab.id })
+    }
+
+    @Test func undoWhileRestoringRunsOnceTheArchiveIsLoaded() async throws {
+        let store = BrowserStore()
+        store.open("https://example.com/undone-while-restoring")
+        let tab = try #require(store.selectedTab)
+        store.open("https://example.com/kept-while-restoring")
+        defer {
+            store.save()
+            for tab in store.tabs { tab.teardown() }
+            if let left = store.archivedTabs.first(where: { $0.id == tab.id }) { try? store.deleteArchived(left) }
+        }
+        store.close(tab)
+        var undone = false
+        store.undoClose { undone = true }
+        #expect(!undone)
+
+        await store.restoreSession()
+        await TabPersistence.waitForDiskForTesting()
+        #expect(undone)
+        #expect(store.tabs.contains { $0.id == tab.id })
+        #expect(!store.archivedTabs.contains { $0.id == tab.id })
+        #expect(store.recentlyClosed.isEmpty)
+    }
 }
 
 
