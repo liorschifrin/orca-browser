@@ -61,6 +61,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
                 WeakMessageHandler(self), contentWorld: .page, name: name
             )
         }
+        configuration.userContentController.add(
+            WeakMessageHandler(self), contentWorld: .defaultClient, name: LinkPress.messageName
+        )
         // Instagram's reel count is reported from its own script world.
         configuration.userContentController.add(
             WeakMessageHandler(self), contentWorld: InstagramLimits.world, name: InstagramLimits.messageName
@@ -100,6 +103,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             )
         }
         webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: LinkPress.messageName, contentWorld: .defaultClient
+        )
+        webView.configuration.userContentController.removeScriptMessageHandler(
             forName: InstagramLimits.messageName, contentWorld: InstagramLimits.world
         )
         webView.stopLoading()
@@ -119,6 +125,12 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         switch message.name {
+        case LinkPress.messageName:
+            guard !webView.isHidden, webView.window != nil,
+                  let onPreviewLink = (webView.superview as? WebViewContainer)?.onPreviewLink,
+                  let address = message.body as? String, let url = URL(string: address),
+                  let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return }
+            onPreviewLink(url)
         case BackgroundPlayback.pictureInPictureMessageName:
             guard let body = message.body as? [String: Any], let active = body["active"] as? Bool else { return }
             tab?.pictureInPictureChanged(active: active)
@@ -166,7 +178,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     /// inside YouTube are caught by the page script.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, preferences: WKWebpagePreferences, decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
         let isMainFrame = action.targetFrame?.isMainFrame ?? true
-        if isMainFrame { tab?.mainFrameRequestIsGet = (action.request.httpMethod?.uppercased() ?? "GET") == "GET" }
+        if isMainFrame { tab?.mainFrameRequestIsGET = (action.request.httpMethod?.uppercased() ?? "GET") == "GET" }
         // A saved copy shows as it was saved, with the page's scripts off.
         if isMainFrame, tab?.takeOfflineLoad(action.request.url) == true {
             preferences.allowsContentJavaScript = false

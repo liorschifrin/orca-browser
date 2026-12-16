@@ -152,6 +152,13 @@ struct BrowserView: View {
                     onOpenBackground: {
                         if let page = takePeek(of: tab) { store.adoptPreview(page, inBackground: true) }
                     },
+                    onOpenLink: { link, inBackground in
+                        if inBackground {
+                            store.openInBackground(link)
+                        } else {
+                            store.open(SearchSubmission(text: link.absoluteString, url: link))
+                        }
+                    },
                     onOpen: { url in
                         tab.dismissPeek()
                         tab.load(url)
@@ -389,7 +396,7 @@ struct BrowserView: View {
                 onOpen: { url in
                     isShowingHistory = false
                     Task {
-                        store.open(url.absoluteString)
+                        store.open(SearchSubmission(text: url.absoluteString, url: url))
                         closeSwitcher()
                     }
                 },
@@ -723,13 +730,14 @@ struct BrowserView: View {
                     onPreviewLink: { url in
                         store.focusSplitPage(tab)
                         guard tab.id == store.selectedTabID else { return }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         tab.openPeek(url)
                     },
                     onVisible: {
                         tab.finishRestoringIfVisible()
                         tab.reloadAfterCrashIfVisible()
                     },
-                    onTouch: { store.focusSplitPage(tab) },
+                    onTouch: { _ in store.focusSplitPage(tab) },
                     onResize: { tab.pageScrolled() }
                 )
                 .frame(width: frame.width, height: frame.height)
@@ -826,7 +834,9 @@ struct BrowserView: View {
             } else if tab.isBlank {
                 StartView()
             } else if let error = tab.loadError {
-                ErrorView(error: error, retry: tab.retryFailedLoad)
+                ErrorView(error: error, retry: tab.retryFailedLoad) { url in
+                    store.open(SearchSubmission(text: "", url: url))
+                }
             } else if tab.showsNoConnection, !isSwitching {
                 NoConnectionNotice()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -863,6 +873,7 @@ struct BrowserView: View {
                         onShowTabs: openSwitcher,
                         tabsMenu: { tabsMenu },
                         onShowBuildNotes: { isShowingBuildNotes = true },
+                        onNetworkSignIn: { store.open(SearchSubmission(text: "", url: NetworkStatus.signInURL)) },
                         onVoiceSearch: openVoiceQuery
                     )
                     // Put the address strip just above the physical bottom edge.

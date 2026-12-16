@@ -50,5 +50,23 @@
 			</array>
 		</dict>
 	</array>
+	<!-- Web pages may load over plain http, as in any browser; the address
+	     bar marks them Not Secure. The app's own requests stay https-only,
+	     except the connectivity check (NetworkStatus.swift), which uses
+	     Apple's plain-http captive-portal address that sign-in networks
+	     intercept. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>captive.apple.com</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
+	</dict>
 </dict>
 </plist>
