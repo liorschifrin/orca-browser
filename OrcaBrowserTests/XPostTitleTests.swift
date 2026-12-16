@@ -47,6 +47,15 @@ struct XPostTitleTests {
         #expect(title.count < XPostTitle.textLimit + 20)
     }
 
+    @Test func titleOfPageUnderViewerIsLeftOver() {
+        #expect(XPostTitle.isLeftOver("Home / X", from: "Home / X"))
+        #expect(XPostTitle.isLeftOver("(2) Home / X", from: "Home / X"))
+        #expect(XPostTitle.isLeftOver("Videos / X", from: "(9+) Videos / X"))
+        #expect(!XPostTitle.isLeftOver("NASA on X: \"Liftoff\" / X", from: "Home / X"))
+        // Opened directly: nothing was showing before.
+        #expect(!XPostTitle.isLeftOver("NASA on X: \"Liftoff\" / X", from: nil))
+    }
+
     @Test func entitiesAreDecoded() {
         #expect(XPostTitle.decodeEntities("&#39;&#x1F680;&unknown;&lt;") == "'🚀&unknown;<")
     }

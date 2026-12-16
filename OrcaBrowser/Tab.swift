@@ -423,20 +423,39 @@ final class Tab: Identifiable {
             historyTitles.arrive(at: url)
             HistoryStore.deferVisit(url, title: nil, isNew: true)
             nameMediaViewer(url)
-        } else if titleChanged, let title, XPostTitle.post(forMediaViewer: url) == nil {
-            for address in historyTitles.named(title) {
-                HistoryStore.deferVisit(address, title: title, isNew: false)
-            }
+        } else if titleChanged, let title {
+            // X's viewer keeps showing the title of the page under it.
+            if XPostTitle.post(forMediaViewer: url) != nil,
+               XPostTitle.isLeftOver(title, from: mediaViewerOpeningTitle) { return }
+            nameHistory(title)
         }
     }
 
+    private func nameHistory(_ title: String) {
+        for address in historyTitles.named(title) {
+            HistoryStore.deferVisit(address, title: title, isNew: false)
+        }
+    }
+
+    /// The title showing when X's photo or video viewer opened.
+    @ObservationIgnored private var mediaViewerOpeningTitle: String?
+
     /// X's photo and video viewer keeps the title of the page under it
-    /// ("Home / X"), so its page titles are ignored and its post names it.
+    /// ("Home / X"), so it's named after its post. A title the page itself
+    /// gives later (when opened directly) still counts if the lookup fails.
     private func nameMediaViewer(_ url: URL) {
-        guard let post = XPostTitle.post(forMediaViewer: url) else { return }
-        Task { @MainActor in
-            guard let title = await XPostTitle.lookUp(post) else { return }
-            HistoryStore.deferVisit(url, title: title, isNew: false)
+        guard let post = XPostTitle.post(forMediaViewer: url) else {
+            mediaViewerOpeningTitle = nil
+            return
+        }
+        mediaViewerOpeningTitle = title
+        Task { @MainActor [weak self] in
+            guard let title = await XPostTitle.lookUp(post), let self else { return }
+            if historyTitles.current == url {
+                nameHistory(title)
+            } else {
+                HistoryStore.deferVisit(url, title: title, isNew: false)
+            }
         }
     }
 

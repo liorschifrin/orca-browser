@@ -16,6 +16,18 @@ enum XPostTitle {
         return post.url
     }
 
+    /// Whether a viewer's page title is still the one showing when it opened
+    /// (the page underneath), give or take X's "(3) " unread count.
+    static func isLeftOver(_ title: String, from openingTitle: String?) -> Bool {
+        guard let openingTitle else { return false }
+        func bare(_ text: String) -> String {
+            var name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let count = name.firstMatch(of: /^\(\d+\+?\)\s*/) { name.removeSubrange(count.range) }
+            return name
+        }
+        return bare(title) == bare(openingTitle)
+    }
+
     private struct Embed: Decodable {
         let author_name: String
         let html: String
