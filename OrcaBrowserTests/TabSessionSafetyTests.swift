@@ -342,6 +342,36 @@ struct TabSessionSafetyTests {
             #expect(store.recentlyClosed == [b.id])
         }
     }
+
+    @Test func aClosedTabKeepsItsCurrentHistoryWhenItsTabsWriteFails() async throws {
+        try await isolated { storage in
+            let store = BrowserStore()
+            await store.restoreSession()
+            store.open("https://example.com/history-when-closed")
+            let tab = try #require(store.selectedTab)
+            store.open("https://example.com/open-beside-it")
+            defer {
+                store.save()
+                for tab in store.tabs { tab.teardown() }
+            }
+            let stateName = "\(tab.id.uuidString).state"
+            tab.unload()
+            tab.setSavedInteractionStateForTesting(Data("current".utf8))
+            // Only the copy in Tabs fails to write.
+            TabPersistence.failWritesForTesting { url in
+                url.lastPathComponent == stateName && url.deletingLastPathComponent().lastPathComponent == "Tabs"
+            }
+            store.close(tab)
+            await TabPersistence.waitForDiskForTesting()
+            TabPersistence.failWritesForTesting(nil)
+            #expect(store.archivedTabs.contains { $0.id == tab.id })
+            #expect(storage.read(stateName, in: storage.archive) == Data("current".utf8))
+
+            await store.undoCloseAndWait()
+            #expect(store.tabs.contains { $0.id == tab.id })
+            #expect(storage.read(stateName) == Data("current".utf8))
+        }
+    }
 }
 
 

@@ -499,11 +499,29 @@ enum TabPersistence {
     ) throws {
         let ids = Set(archiving.map(\.id))
         let (source, destination) = (directory, TabArchive.shared.directory)
+        let histories = histories(of: archiving, in: destination)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         save(tabs: tabs, selectedID: selectedID, splits: splits)
         try queue.sync {
             try copyFiles(of: ids, from: source, to: destination)
+            try writeHistories(histories)
             try saveArchive(list)
+        }
+    }
+
+    /// The current histories of tabs being archived (and of their held
+    /// links). They go straight into the archive as well, so a failed write
+    /// to Tabs can't leave it an older one.
+    private static func histories(of archiving: [Tab], in destination: URL) -> [(Data, URL)] {
+        archiving.flatMap { tab in
+            [(tab.interactionStateForSaving, "state"), (tab.peek?.tab.interactionStateForSaving, "peek.state")]
+                .compactMap { state, ext in state.map { ($0, destination.appending(path: "\(tab.id.uuidString).\(ext)")) } }
+        }
+    }
+
+    nonisolated private static func writeHistories(_ histories: [(Data, URL)]) throws {
+        for (data, url) in histories where !writeFile(data, to: url) {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSURLErrorKey: url])
         }
     }
 
@@ -518,6 +536,7 @@ enum TabPersistence {
     ) {
         let ids = Set(archiving.map(\.id))
         let (source, destination) = (directory, TabArchive.shared.directory)
+        let histories = histories(of: archiving, in: destination)
         let application = UIApplication.shared
         let backgroundTask = application.beginBackgroundTask(withName: "Archive closed tabs")
         save(tabs: tabs, selectedID: selectedID, splits: splits)
@@ -526,6 +545,7 @@ enum TabPersistence {
             do {
                 try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
                 try copyFiles(of: ids, from: source, to: destination)
+                try writeHistories(histories)
                 try saveArchive(list)
             } catch {
                 succeeded = false
