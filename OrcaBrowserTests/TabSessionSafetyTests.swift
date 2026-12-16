@@ -486,6 +486,48 @@ struct TabSessionSafetyTests {
             #expect(store.selectedTabID == oldID)
         }
     }
+
+    @Test func anArchiveUnreadableAtLaunchIsNeitherReplacedNorLostAndIsReadAgain() async throws {
+        try await isolated { storage in
+            let kept = ArchivedTab(
+                tab: SavedTab(id: UUID(), url: URL(string: "https://example.com/archived-before"), title: "Before", recency: 1),
+                archivedAt: .now, reason: .closed)
+            try TabArchive.shared.save([kept])
+            try Data("kept history".utf8).write(to: storage.archive.appending(path: "\(kept.id.uuidString).state"))
+            let original = try #require(storage.read("archive.json", in: storage.archive))
+            TabPersistence.injectFaultsForTesting { $0 == .read && $1.lastPathComponent == "archive.json" }
+
+            let store = BrowserStore()
+            await store.restoreSession()
+            defer {
+                store.save()
+                for tab in store.tabs { tab.teardown() }
+            }
+            #expect(store.archivedTabs.isEmpty)
+            store.open("https://example.com/closed-while-archive-unreadable")
+            let closing = try #require(store.selectedTab)
+            store.open("https://example.com/open-beside-it")
+            store.close(closing)
+            await TabPersistence.waitForDiskForTesting()
+            await TabPersistence.waitForDiskForTesting()
+            // It couldn't be archived, so it stayed open; the archive is
+            // untouched and nothing was set aside.
+            #expect(store.tabs.contains { $0.id == closing.id })
+            #expect(storage.read("archive.json", in: storage.archive) == original)
+            #expect(storage.read("\(kept.id.uuidString).state", in: storage.archive) == Data("kept history".utf8))
+            let asides = try FileManager.default.contentsOfDirectory(atPath: storage.archive.path(percentEncoded: false))
+                .filter { $0.hasPrefix("archive.unreadable") }
+            #expect(asides.isEmpty)
+
+            TabPersistence.injectFaultsForTesting(nil)
+            await store.retryUnreadableStorage()
+            #expect(store.archivedTabs.map(\.id) == [kept.id])
+            store.close(closing)
+            await TabPersistence.waitForDiskForTesting()
+            #expect(Set(try TabArchive.shared.load().map(\.id)) == [kept.id, closing.id])
+            #expect(storage.read("\(kept.id.uuidString).state", in: storage.archive) == Data("kept history".utf8))
+        }
+    }
 }
 
 

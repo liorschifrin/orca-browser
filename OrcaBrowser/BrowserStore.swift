@@ -177,15 +177,24 @@ final class BrowserStore {
         }
     }
 
-    /// Reads again saved tabs that couldn't be read at launch. Those it
-    /// can read join the tabs opened since, behind them, as at launch; only
-    /// then is the session saved again.
+    /// Reads again saved tabs and archive that couldn't be read at launch.
+    /// Saved tabs join the tabs opened since, behind them, as at launch, and
+    /// archived ones the archive; only then is each saved again.
     func retryUnreadableStorage() async {
         guard storageNeedsRetry, !isRestoringSession, !isRetryingStorage else { return }
         isRetryingStorage = true
         defer { isRetryingStorage = false }
         let recovery = await TabPersistence.retryUnreadable()
         storageNeedsRetry = recovery.stillUnreadable
+        if let recovered = recovery.archived {
+            // Tabs closed since couldn't be archived, so they stayed open.
+            // A tab open now (left over from an interrupted archiving) stays
+            // open rather than vanishing from under the user.
+            let open = Set(normalTabs.map(\.id))
+            let current = Set(archivedTabs.map(\.id))
+            archivedTabs = recovered.filter { !open.contains($0.id) && !current.contains($0.id) } + archivedTabs
+            TabPersistence.resumeArchiveSaving(archivedTabs, dropping: recovered.map(\.id).filter(open.contains))
+        }
         guard let session = recovery.session else { return }
         let known = Set(archivedTabs.map(\.id) + normalTabs.map(\.id))
         let restored = session.tabs.filter { !known.contains($0.id) }

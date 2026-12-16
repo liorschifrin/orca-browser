@@ -111,6 +111,8 @@ enum TabPersistence {
     nonisolated struct Recovery: Sendable {
         /// The session, its tabs and files; nil if it still can't be read.
         var session: Startup?
+        /// The archive list; nil if it still can't be read.
+        var archived: [ArchivedTab]?
         var stillUnreadable = false
     }
 
@@ -121,6 +123,7 @@ enum TabPersistence {
                 let sessionFile = directory.appending(path: "session.json")
                 // Each launch tries an unreadable session again.
                 sessionBlock = nil
+                archiveReadFailed = false
                 archiveList = nil
                 keptInArchive = []
                 switch DiskRead(sessionFile) {
@@ -141,7 +144,14 @@ enum TabPersistence {
                     result.retryNeeded = true
                 }
                 result.files = Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? [])
-                result.archived = migrateClosedTabs(into: TabArchive.shared.loadSettingAsideUnreadable())
+                if let archived = try? TabArchive.shared.loadSettingAsideUnreadable() {
+                    result.archived = migrateClosedTabs(into: archived)
+                } else {
+                    // Left as it is, and never written over, until a retry
+                    // reads it.
+                    archiveReadFailed = true
+                    result.retryNeeded = true
+                }
                 // Quitting partway through archiving can leave a tab in both
                 // lists. It was on its way out, so the archive keeps it.
                 let archivedIDs = Set(result.archived.map(\.id))
@@ -185,6 +195,10 @@ enum TabPersistence {
     /// Only touched on `queue`.
     nonisolated(unsafe) private static var sessionBlock: SessionBlock?
     nonisolated private enum SessionBlock { case readFailed, notMovedAside }
+    /// An archive list that couldn't be read: none is written (so no
+    /// archived files are removed) until a retry reads it. Only touched on
+    /// `queue`.
+    nonisolated(unsafe) private static var archiveReadFailed = false
     /// The archive list as the app last gave it. Only touched on `queue`.
     nonisolated(unsafe) private static var archiveList: [ArchivedTab]?
     /// Tabs reopened from the archive (by Undo or from the Archive) while
@@ -414,6 +428,7 @@ enum TabPersistence {
             StorageRoot.testing = root
             sessionWriteFailed = false
             sessionBlock = nil
+            archiveReadFailed = false
             heldFiles = []
             archiveList = nil
             keptInArchive = []
@@ -472,9 +487,23 @@ enum TabPersistence {
                     recovery.session?.files = Set((try? FileManager.default.contentsOfDirectory(
                         atPath: directory.path(percentEncoded: false))) ?? [])
                 }
-                recovery.stillUnreadable = sessionBlock == .readFailed && recovery.session == nil
+                if archiveReadFailed {
+                    recovery.archived = try? TabArchive.shared.loadSettingAsideUnreadable()
+                }
+                recovery.stillUnreadable = (sessionBlock == .readFailed && recovery.session == nil)
+                    || (archiveReadFailed && recovery.archived == nil)
                 continuation.resume(returning: recovery)
             }
+        }
+    }
+
+    /// The recovered archive is the app's list now, `list`. It is written,
+    /// without entries for `dropping`, tabs open since, whose archived files go.
+    static func resumeArchiveSaving(_ list: [ArchivedTab], dropping: [UUID]) {
+        queue.async {
+            archiveReadFailed = false
+            guard (try? saveArchive(list)) != nil else { return }
+            for id in dropping { removeArchivedFiles(of: id) }
         }
     }
 
@@ -533,9 +562,14 @@ enum TabPersistence {
     /// Writes the archive list, with any reopened tab it must still keep.
     /// Only on `queue`.
     nonisolated private static func saveArchive(_ list: [ArchivedTab]) throws {
+        try ensureArchiveIsWritable()
         archiveList = list
         let listed = Set(list.map(\.id))
         try TabArchive.shared.save(list + keptInArchive.filter { !listed.contains($0.id) })
+    }
+
+    nonisolated private static func ensureArchiveIsWritable() throws {
+        if archiveReadFailed { throw CocoaError(.fileWriteNoPermission) }
     }
 
     /// A session listing reopened tabs is on disk (`listed` are its tabs),
@@ -579,6 +613,7 @@ enum TabPersistence {
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         save(tabs: tabs, selectedID: selectedID, splits: splits)
         try queue.sync {
+            try ensureArchiveIsWritable()
             try copyFiles(of: ids, from: source, to: destination)
             try writeHistories(histories)
             try saveArchive(list)
@@ -619,6 +654,7 @@ enum TabPersistence {
         queue.async {
             var succeeded = true
             do {
+                try ensureArchiveIsWritable()
                 try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
                 try copyFiles(of: ids, from: source, to: destination)
                 try writeHistories(histories)
