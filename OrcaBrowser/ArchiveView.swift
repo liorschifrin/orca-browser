@@ -5,11 +5,24 @@ struct ArchiveView: View {
     let onOpen: () -> Void
     let onDone: () -> Void
 
+    private enum Filter: String, CaseIterable {
+        case all = "All", closed = "Closed", inactive = "Auto-archived"
+
+        func includes(_ entry: ArchivedTab) -> Bool {
+            switch self {
+            case .all: true
+            case .closed: entry.reason == .closed
+            case .inactive: entry.reason == .inactive
+            }
+        }
+    }
+
     @State private var searchText = ""
+    @State private var filter = Filter.all
     @State private var errorMessage: String?
 
     private var days: [(day: Date, entries: [ArchivedTab])] {
-        let grouped = Dictionary(grouping: store.archivedTabs.filter { $0.matches(searchText) }) {
+        let grouped = Dictionary(grouping: store.archivedTabs.filter { filter.includes($0) && $0.matches(searchText) }) {
             Calendar.current.startOfDay(for: $0.archivedAt)
         }
         return grouped.keys.sorted(by: >).map { day in
@@ -21,12 +34,13 @@ struct ArchiveView: View {
         NavigationStack {
             Group {
                 if days.isEmpty {
+                    let isFiltering = !searchText.isEmpty || filter != .all
                     ContentUnavailableView(
-                        searchText.isEmpty ? "No Archived Tabs" : "No Results",
-                        systemImage: searchText.isEmpty ? "archivebox" : "magnifyingglass",
-                        description: Text(searchText.isEmpty
-                            ? "Tabs archived automatically after inactivity will appear here."
-                            : "Nothing in your archive matches.")
+                        isFiltering ? "No Results" : "No Archived Tabs",
+                        systemImage: isFiltering ? "magnifyingglass" : "archivebox",
+                        description: Text(isFiltering
+                            ? "Nothing in your archive matches."
+                            : "Tabs you close, and tabs archived automatically after inactivity, will appear here.")
                     )
                 } else {
                     List {
@@ -45,6 +59,18 @@ struct ArchiveView: View {
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, prompt: "Search")
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Menu {
+                        Picker("Show", selection: $filter) {
+                            ForEach(Filter.allCases, id: \.self) { Text($0.rawValue) }
+                        }
+                    } label: {
+                        Image(systemName: filter == .all
+                            ? "line.3.horizontal.decrease.circle"
+                            : "line.3.horizontal.decrease.circle.fill")
+                    }
+                    .accessibilityLabel("Filter")
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(role: .confirm, action: onDone)
                         .accessibilityLabel("Done")
@@ -81,6 +107,8 @@ struct ArchiveView: View {
                         Text(entry.tab.url?.host() ?? entry.tab.url?.absoluteString ?? "")
                             .lineLimit(1)
                         Spacer(minLength: 0)
+                        Image(systemName: entry.reason == .closed ? "xmark.circle" : "moon.zzz")
+                            .accessibilityLabel(entry.reason == .closed ? "Closed" : "Auto-archived")
                         Text(entry.archivedAt.formatted(date: .omitted, time: .shortened))
                             .monospacedDigit()
                     }

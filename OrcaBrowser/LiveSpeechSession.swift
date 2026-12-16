@@ -13,10 +13,14 @@ final class LiveSpeechSession {
     private var results: Task<String, Error>?
     private var hasTap = false
     private var startedAt: Date?
+    private let stripsSentencePeriods: Bool
 
     var duration: TimeInterval { startedAt.map { Date().timeIntervalSince($0) } ?? 0 }
 
-    init(locale: Locale) {
+    /// Search text reads better without sentence periods; text meant for a
+    /// field keeps its punctuation.
+    init(locale: Locale, stripsSentencePeriods: Bool = true) {
+        self.stripsSentencePeriods = stripsSentencePeriods
         var preset = SpeechTranscriber.Preset.transcription
         preset.reportingOptions.insert(.volatileResults)
         preset.reportingOptions.remove(.fastResults)
@@ -56,9 +60,9 @@ final class LiveSpeechSession {
                 for try await result in transcriber.results {
                     try Task.checkCancellation()
                     transcript.replace(range: result.range, text: String(result.text.characters))
-                    onPreview(transcript.queryText)
+                    onPreview(stripsSentencePeriods ? transcript.queryText : transcript.text)
                 }
-                return transcript.queryText
+                return stripsSentencePeriods ? transcript.queryText : transcript.text
             } catch {
                 if !Task.isCancelled { onError(error) }
                 throw error

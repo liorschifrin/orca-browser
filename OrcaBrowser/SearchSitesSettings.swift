@@ -4,9 +4,10 @@ import SwiftUI
 /// shortcut, which are on the voice layout, and how each looks in each place.
 struct SearchSitesSettings: View {
     @Bindable var settings: AppSettings
+    let model: SettingsPanelModel
     @State private var filter = Filter.all
-    @State private var editing: SearchSite?
     @State private var message: String?
+    @Environment(\.showsSettingsHelp) private var showsHelp
 
     enum Filter: String, CaseIterable, Identifiable {
         case all = "All", typing = "Typing", voice = "Voice"
@@ -22,50 +23,59 @@ struct SearchSitesSettings: View {
     }
 
     var body: some View {
-        List {
-            Section {
-                Picker("Show", selection: $filter) {
-                    ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
-            } footer: {
-                Text(footer)
+        VStack(spacing: 8) {
+            SettingsChoices(options: Filter.allCases.map { ($0, $0.rawValue) }, selection: $filter, fills: true)
+                .padding(.horizontal, 12)
+            if let message {
+                SettingsNote(message)
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 12)
+            } else if showsHelp || filter == .voice {
+                SettingsNote(footer)
+                    .padding(.horizontal, 12)
             }
+            list
+        }
+        .onChange(of: filter) { message = nil }
+        .onAppear { SiteIconStore.shared.prefetch(hosts: settings.searchSites.sites.map(\.host)) }
+    }
+
+    private var list: some View {
+        List {
             if filter == .voice {
-                Section("Layout preview") {
-                    VoiceLayoutPreview(destinations: settings.searchSites.voiceSites.map(\.voiceDestination))
-                        .frame(height: 320)
-                }
+                VoiceLayoutPreview(destinations: settings.searchSites.voiceSites.map(\.voiceDestination))
+                    .frame(height: settings.searchSites.voiceCount < 7 ? 220 : 320)
+                    .listRowBackground(SettingsColors.group)
+                    .listRowInsets(EdgeInsets())
+                    .moveDisabled(true)
+                    .deleteDisabled(true)
             }
             Section {
                 ForEach(sites) { site in
                     row(site)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 10))
                 }
                 .onMove(perform: filter == .voice ? { source, target in
                     settings.searchSites.moveVoice(from: source, to: target)
                 } : nil)
                 .onDelete(perform: filter == .voice ? nil : { offsets in
-                    for index in offsets { message = settings.searchSites.remove(sites[index].id) ?? message }
+                    for id in offsets.map({ sites[$0].id }) { message = settings.searchSites.remove(id) ?? message }
                 })
             }
-            Button("Add site", systemImage: "plus") {
-                editing = SearchSite(name: "", template: "https://example.com/search?q=%s")
+            .listRowBackground(SettingsColors.group)
+            Section {
+                Button("Add site", systemImage: "plus") {
+                    model.edit(SearchSite(name: "", template: "https://example.com/search?q=%s"), isNew: true)
+                }
             }
+            .listRowBackground(SettingsColors.group)
         }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(10)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.horizontal, 12, for: .scrollContent)
+        .contentMargins(.vertical, 2, for: .scrollContent)
         .environment(\.editMode, .constant(filter == .voice ? .active : .inactive))
-        .navigationTitle("Search sites")
-        .navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $editing) { site in
-            SearchSiteEditor(settings: settings, site: site)
-        }
-        .alert("Can’t do that", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-            Button("OK") { message = nil }
-        } message: {
-            Text(message ?? "")
-        }
-        .onAppear { SiteIconStore.shared.prefetch(hosts: settings.searchSites.sites.map(\.host)) }
     }
 
     private var footer: String {
@@ -82,7 +92,7 @@ struct SearchSitesSettings: View {
     /// Shows a site with independent controls for typing and voice use.
     private func row(_ site: SearchSite) -> some View {
         HStack(spacing: 12) {
-            Button { editing = site } label: {
+            Button { model.edit(site, isNew: false) } label: {
                 HStack(spacing: 12) {
                     SiteIconView(icon: site.typingIcon, siteID: site.id, host: site.host,
                                  tint: SiteAppearance.color(siteID: site.id, host: site.host, setting: site.typingColor))
@@ -166,103 +176,74 @@ private enum SiteSymbols {
     ]
 }
 
-private struct SearchSiteEditor: View {
+/// The fields of one site. The panel around it has Save and Cancel.
+struct SearchSiteEditor: View {
     @Bindable var settings: AppSettings
-    @State var site: SearchSite
-    @State private var shortcuts = ""
-    @State private var error: String?
-    @Environment(\.dismiss) private var dismiss
+    @Bindable var draft: SearchSiteDraft
+    let onRemoved: () -> Void
 
-    private var isNew: Bool { settings.searchSites.site(id: site.id) == nil }
+    private var site: SearchSite { draft.site }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("Name", text: $site.name)
-                    TextField("HTTPS search URL", text: $site.template, axis: .vertical)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                } header: {
-                    Text("Site")
-                } footer: {
-                    Text("Include exactly one %s where the query belongs. Edit the domain or URL parameters to change region or language.")
-                }
-
-                Section {
-                    TextField("HTTPS suggestions URL (optional)", text: $site.suggestionTemplate, axis: .vertical)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                } header: {
-                    Text("Suggestions")
-                } footer: {
-                    Text("While this site's chip is showing, what you type is sent here for suggestions instead of to Google. Use one %s for the query. Most sites' OpenSearch suggestion URLs work. Leave empty for none.")
-                }
-
-                Section {
-                    Toggle("Search by typing", isOn: $site.usesTyping)
-                    TextField("Shortcuts, separated by commas", text: $shortcuts)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    IconPicker(selection: $site.typingIcon)
-                    ColorChoice(selection: $site.typingColor, resolved: resolved(site.typingColor))
-                    HStack {
-                        Text("Preview").foregroundStyle(.secondary)
-                        Spacer()
-                        SearchProviderChip(provider: previewProvider, showsClose: true)
-                    }
-                } header: {
-                    Text("Typing")
-                }
-
-                Section {
-                    Toggle("Search by voice", isOn: $site.usesVoice)
-                    IconPicker(selection: $site.voiceIcon)
-                    ColorChoice(selection: $site.voiceColor, resolved: resolved(site.voiceColor))
-                    HStack {
-                        Text("Preview").foregroundStyle(.secondary)
-                        Spacer()
-                        VStack(spacing: 4) {
-                            VoiceDestinationIcon(destination: site.voiceDestination, tint: resolved(site.voiceColor))
-                            Text(site.name.isEmpty ? "Name" : site.name).font(.caption2).lineLimit(1)
-                        }
-                        .frame(width: 80, height: 64)
-                        .background(resolved(site.voiceColor).opacity(0.18), in: .rect(cornerRadius: 18))
-                    }
-                } header: {
-                    Text("Voice")
-                } footer: {
-                    Text(site.opensChatGPTApp ? "Voice opens this in the ChatGPT app." : "The site’s icon is fetched from the site itself and kept on this phone.")
-                }
-
-                Section {
-                    Button("Refresh site icon", systemImage: "arrow.clockwise") {
-                        SiteIconStore.shared.refresh(host: site.host)
-                    }
-                    .disabled(site.host.isEmpty)
-                }
-                if let error {
-                    Section { Text(error).foregroundStyle(.red).accessibilityLabel("Cannot save: \(error)") }
-                }
-                if !isNew {
-                    Button("Remove site", role: .destructive) {
-                        if let message = settings.searchSites.remove(site.id) { error = message } else { dismiss() }
-                    }
-                }
+        SettingsGroup {
+            SettingsField(title: "Name") {
+                TextField("Name", text: $draft.site.name)
             }
-            .navigationTitle(isNew ? "Add site" : "Edit site")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Save", action: save) }
+            SettingsField(title: "Search URL", help: "HTTPS, with exactly one %s where the query belongs. Edit the domain or its parameters to change region or language.") {
+                urlField("https://example.com/search?q=%s", text: $draft.site.template)
             }
-            .onAppear {
-                shortcuts = site.shortcuts.joined(separator: ", ")
-                SiteIconStore.shared.prefetch(hosts: [site.host])
+            SettingsField(title: "Suggestions URL", help: "Optional. While this site's chip is showing, what you type is sent here for suggestions instead of to Google. Most sites' OpenSearch suggestion URLs work, with one %s.") {
+                urlField("None", text: $draft.site.suggestionTemplate)
             }
         }
+        SettingsGroup {
+            SettingsToggle("Search by typing", isOn: $draft.site.usesTyping)
+            SettingsField(title: "Shortcuts", help: "Separated by commas. Type one and a space to search this site.") {
+                TextField("None", text: $draft.shortcuts)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            IconChoice(selection: $draft.site.typingIcon, tint: resolved(site.typingColor)) {
+                SearchProviderChip(provider: previewProvider, showsClose: true)
+            }
+            ColorChoice(selection: $draft.site.typingColor, resolved: resolved(site.typingColor))
+        }
+        SettingsGroup {
+            SettingsToggle("Search by voice", isOn: $draft.site.usesVoice,
+                           help: site.opensChatGPTApp ? "Voice opens this in the ChatGPT app." : nil)
+            IconChoice(selection: $draft.site.voiceIcon, tint: resolved(site.voiceColor)) {
+                VStack(spacing: 4) {
+                    VoiceDestinationIcon(destination: site.voiceDestination, tint: resolved(site.voiceColor))
+                    Text(site.name.isEmpty ? "Name" : site.name).font(.caption2).lineLimit(1)
+                }
+                .frame(width: 80, height: 60)
+                .background(resolved(site.voiceColor).opacity(0.18), in: .rect(cornerRadius: 18))
+            }
+            ColorChoice(selection: $draft.site.voiceColor, resolved: resolved(site.voiceColor))
+        }
+        SettingsGroup {
+            Button {
+                UISelectionFeedbackGenerator().selectionChanged()
+                SiteIconStore.shared.refresh(host: site.host)
+            } label: {
+                SettingsRow(title: "Refresh site icon", help: "Fetched from the site itself and kept on this phone.") {
+                    Image(systemName: "arrow.clockwise").foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(SettingsRowStyle())
+            .disabled(site.host.isEmpty)
+            if !draft.isNew {
+                SettingsClearRow(title: "Remove site", options: [("Remove", remove)])
+            }
+        }
+        .onAppear { SiteIconStore.shared.prefetch(hosts: [draft.startHost]) }
+    }
+
+    private func urlField(_ placeholder: String, text: Binding<String>) -> some View {
+        TextField(placeholder, text: text, axis: .vertical)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .keyboardType(.URL)
     }
 
     private var previewProvider: SearchProvider {
@@ -276,28 +257,50 @@ private struct SearchSiteEditor: View {
         SiteAppearance.color(siteID: site.id, host: site.host, setting: color)
     }
 
-    /// Validates and persists the editor fields, then prefetches the icon on success.
-    private func save() {
-        site.shortcuts = shortcuts.components(separatedBy: ",")
-        if let message = settings.searchSites.save(site) {
-            error = message
-        } else {
-            SiteIconStore.shared.prefetch(hosts: [site.host])
-            dismiss()
-        }
+    private func remove() {
+        if let message = settings.searchSites.remove(site.id) { draft.error = message } else { onRemoved() }
     }
 }
 
-private struct IconPicker: View {
+/// Every icon a site can have, with how the chosen one looks in use.
+private struct IconChoice<Preview: View>: View {
     @Binding var selection: SiteIconChoice
+    let tint: Color
+    @ViewBuilder let preview: Preview
 
     var body: some View {
-        Picker("Icon", selection: $selection) {
-            Label("Site icon", systemImage: "photo.on.rectangle").tag(SiteIconChoice.site)
-            ForEach(SiteSymbols.all, id: \.self) { name in
-                Label(name, systemImage: name).tag(SiteIconChoice.symbol(name))
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Icon")
+                Spacer()
+                preview
+            }
+            .frame(minHeight: 34)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 38), spacing: 4)], spacing: 4) {
+                choice(.site, symbol: "photo.on.rectangle", label: "Site icon")
+                ForEach(SiteSymbols.all, id: \.self) { choice(.symbol($0), symbol: $0, label: $0) }
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func choice(_ icon: SiteIconChoice, symbol: String, label: String) -> some View {
+        let isSelected = icon == selection
+        return Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            selection = icon
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 16))
+                .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+                .frame(maxWidth: .infinity, minHeight: 38)
+                .background(isSelected ? AnyShapeStyle(tint) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 10, style: .continuous))
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -306,15 +309,18 @@ private struct ColorChoice: View {
     let resolved: Color
 
     var body: some View {
-        Toggle("Use the site’s colour", isOn: Binding(
+        SettingsToggle("Use the site’s colour", isOn: Binding(
             get: { selection == .site },
             set: { selection = $0 ? .site : .custom(SiteColors.hex(of: resolved)) }
         ))
         if selection != .site {
-            ColorPicker("Colour", selection: Binding(
-                get: { resolved },
-                set: { selection = .custom(SiteColors.hex(of: $0)) }
-            ), supportsOpacity: false)
+            SettingsRow(title: "Colour") {
+                ColorPicker("Colour", selection: Binding(
+                    get: { resolved },
+                    set: { selection = .custom(SiteColors.hex(of: $0)) }
+                ), supportsOpacity: false)
+                .labelsHidden()
+            }
         }
     }
 }

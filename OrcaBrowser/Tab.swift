@@ -60,7 +60,7 @@ final class Tab: Identifiable {
     /// covering a page that is still loaded underneath.
     var canGoBack: Bool { historyCanGoBack || loadError?.coversPage == true }
 
-    @ObservationIgnored private var lastRecordedURL: URL?
+    @ObservationIgnored private var historyTitles = HistoryTitleTracker()
 
     /// True until something has been loaded: a brand-new, empty tab.
     private(set) var isBlank = true
@@ -82,6 +82,12 @@ final class Tab: Identifiable {
     /// Where the picture and history are filed: under this tab's own id, or,
     /// for a held link's page, under the tab it belongs to.
     @ObservationIgnored var fileOwner: (id: UUID, isPeek: Bool)
+
+    /// A tab brought back by Undo picks up numbering where it left off, so
+    /// it never reuses a revision (and a cached thumbnail) from before.
+    func continueSnapshotRevisions(from revision: Int) {
+        snapshotRevision = max(snapshotRevision, revision)
+    }
 
     /// The site's icon, shown above its card in the switcher. nil until found
     /// (or if the site's icon is a format iOS can't decode, e.g. SVG).
@@ -149,6 +155,7 @@ final class Tab: Identifiable {
     struct LoadError {
         let message: String
         let failedURL: URL?
+        var symbol = "exclamationmark.triangle"
         /// The load failed before replacing the page, which is still there
         /// behind the error. Back and Reload return to it.
         var coversPage = false
@@ -158,6 +165,8 @@ final class Tab: Identifiable {
         /// again is the same request. A form that sent data isn't.
         var retriesSafely = true
     }
+
+    @ObservationIgnored private var requestedWebURL: URL?
 
     /// Back/forward list and scroll position, kept while the web view is gone.
     @ObservationIgnored private var savedInteractionState: Data?
@@ -416,15 +425,54 @@ final class Tab: Identifiable {
 
     /// Tells the history about a new address or a new title for this one.
     /// A new address arrives with the *previous* page's title still showing,
-    /// so it's recorded without one; the real title follows.
+    /// so it's recorded without one; the real title follows, and also goes to
+    /// an address X handed on to this one (see `historyHandsOn`).
     private func recordHistory(urlChanged: Bool, titleChanged: Bool) {
         guard !isIncognito, !isClosed, !isRestoring, loadError == nil, let url else { return }
-        if urlChanged || lastRecordedURL != url {
-            lastRecordedURL = url
+        if urlChanged || historyTitles.current != url {
+            historyTitles.arrive(at: url)
             HistoryStore.deferVisit(url, title: nil, isNew: true)
+            nameMediaViewer(url)
         } else if titleChanged, let title {
-            HistoryStore.deferVisit(url, title: title, isNew: false)
+            // X's viewer keeps showing the title of the page under it.
+            if XPostTitle.post(forMediaViewer: url) != nil,
+               XPostTitle.isLeftOver(title, from: mediaViewerOpeningTitle) { return }
+            nameHistory(title)
         }
+    }
+
+    private func nameHistory(_ title: String) {
+        for address in historyTitles.named(title) {
+            HistoryStore.deferVisit(address, title: title, isNew: false)
+        }
+    }
+
+    /// The title showing when X's photo or video viewer opened.
+    @ObservationIgnored private var mediaViewerOpeningTitle: String?
+
+    /// X's photo and video viewer keeps the title of the page under it
+    /// ("Home / X"), so it's named after its post. A title the page itself
+    /// gives later (when opened directly) still counts if the lookup fails.
+    private func nameMediaViewer(_ url: URL) {
+        guard let post = XPostTitle.post(forMediaViewer: url) else {
+            mediaViewerOpeningTitle = nil
+            return
+        }
+        mediaViewerOpeningTitle = title
+        Task { @MainActor [weak self] in
+            guard let title = await XPostTitle.lookUp(post), let self else { return }
+            if historyTitles.current == url {
+                nameHistory(title)
+            } else {
+                HistoryStore.deferVisit(url, title: title, isNew: false)
+            }
+        }
+    }
+
+    /// The page is being sent on to `url` before it finished (X handing it
+    /// to its app, reopened here); `url`'s title also names this address.
+    func historyHandsOn(to url: URL) {
+        historyTitles.handOn(to: url)
     }
 
     /// Scrolling makes the picture out of date; refresh it once the finger
@@ -485,6 +533,10 @@ final class Tab: Identifiable {
     /// Starts navigation, retaining submitted search state or reconciling a later Google query.
     func load(_ url: URL, input: String? = nil, providerID: String? = nil) {
         guard !isClosed else { return }
+        let url = AppSettings.shared.keepsXInBrowser
+            ? XNavigation.webURL(forSafariURL: url) ?? XNavigation.webURL(forPromotedLink: url) ?? url
+            : url
+        pageWillNavigate(to: url)
         if let input {
             searchProviderID = providerID
             searchText = providerID == nil ? (Destination.searchQuery(from: url) ?? input) : input
@@ -849,6 +901,11 @@ final class Tab: Identifiable {
         webView?.evaluateJavaScript(RedditPrompt.setScript(enabled: enabled))
     }
 
+    /// Applies the Keep X in Orca setting to a page that is already open.
+    func setKeepsXInBrowser(_ enabled: Bool) {
+        controller?.setKeepsXInBrowser(enabled)
+    }
+
     /// Applies the Shorts hiding setting to a page that is already open.
     func setHidesShorts(_ enabled: Bool) {
         webView?.evaluateJavaScript(ShortsFilter.setScript(enabled: enabled))
@@ -940,11 +997,26 @@ final class Tab: Identifiable {
         let connectionProblem = code.flatMap { $0.isConnectionProblem ? $0 : nil }
         loadError = LoadError(
             message: nsError.localizedDescription,
-            failedURL: nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+            failedURL: AppSettings.shared.keepsXInBrowser
+                ? XNavigation.retryURL(
+                    failed: nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+                    requested: requestedWebURL ?? url
+                )
+                : nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+            symbol: nsError.domain == NSURLErrorDomain && [NSURLErrorNotConnectedToInternet,
+                NSURLErrorNetworkConnectionLost, NSURLErrorCannotConnectToHost,
+                NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(nsError.code)
+                ? "wifi.exclamationmark" : "exclamationmark.triangle",
             coversPage: beforeCommit && hasCommittedPage,
             connectionProblem: connectionProblem,
             retriesSafely: mainFrameRequestIsGET
         )
         if connectionProblem != nil { NetworkStatus.shared.pageFailedToConnect() }
+    }
+
+    /// Keep a web destination for retry instead of an app URL from a redirect.
+    func pageWillNavigate(to url: URL) {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+        requestedWebURL = url
     }
 }

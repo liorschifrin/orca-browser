@@ -17,6 +17,33 @@ final class AppSettings {
         set { searchSites.apply(newValue) }
     }
 
+    private static let openAIDictationKey = "openAIDictation"
+    private static let textDictationKey = "openAITextDictation"
+    private static let showsDictationMicKey = "showsDictationMic"
+
+    /// Shows the mic that dictates into any text field. On by default.
+    var showsDictationMic: Bool {
+        didSet { defaults.set(showsDictationMic, forKey: Self.showsDictationMicKey) }
+    }
+
+    /// What to try with OpenAI dictation: standard or live, and the prompt,
+    /// keywords and delay that go with it.
+    var openAIDictation: OpenAIDictationOptions {
+        didSet {
+            if let data = try? JSONEncoder().encode(openAIDictation) {
+                defaults.set(data, forKey: Self.openAIDictationKey)
+            }
+        }
+    }
+
+    var textDictation: OpenAIDictationOptions {
+        didSet {
+            if let data = try? JSONEncoder().encode(textDictation) {
+                defaults.set(data, forKey: Self.textDictationKey)
+            }
+        }
+    }
+
     private static let hideShortsKey = "hideShorts"
     private static let opensShortsAsVideosKey = "opensShortsAsVideos"
     private static let showsPlaybackBarKey = "showsPlaybackBar"
@@ -36,7 +63,9 @@ final class AppSettings {
     private static let googleInEnglishKey = "googleInEnglish"
     private static let rejectConsentKey = "rejectConsent"
     private static let blockRedditPromptKey = "blockRedditPrompt"
+    private static let keepsXInBrowserKey = "keepsXInBrowser"
     private static let voiceSearchProviderKey = "voiceSearchProvider"
+    private static let textDictationProviderKey = "textDictationProvider"
     private static let allowsPageDialogsKey = "allowsPageDialogs"
     private static let showDebugStatsKey = "showDebugStats"
     private static let autoArchiveTabsKey = "autoArchiveTabs"
@@ -98,6 +127,12 @@ final class AppSettings {
 
     var voiceSearchProvider: VoiceSearchProvider {
         didSet { defaults.set(voiceSearchProvider.rawValue, forKey: Self.voiceSearchProviderKey) }
+    }
+
+    /// The speech recognition for the mic that types into text fields, chosen
+    /// apart from voice search. Starts out as voice search's choice.
+    var textDictationProvider: VoiceSearchProvider {
+        didSet { defaults.set(textDictationProvider.rawValue, forKey: Self.textDictationProviderKey) }
     }
 
     /// Shows the FPS and memory indicator in the bottom bar. On by default.
@@ -218,6 +253,12 @@ final class AppSettings {
         didSet { defaults.set(blockRedditPrompt, forKey: Self.blockRedditPromptKey) }
     }
 
+    /// Keeps x.com in the browser: X can't send you to its app or Safari, and
+    /// its "full app experience" pop-up is closed. On by default.
+    var keepsXInBrowser: Bool {
+        didSet { defaults.set(keepsXInBrowser, forKey: Self.keepsXInBrowserKey) }
+    }
+
     /// Lets pages show alerts, confirmations and prompts. On by default; a
     /// site can also be switched off on its own (`PageDialogPermissions`).
     var allowsPageDialogs: Bool {
@@ -239,6 +280,16 @@ final class AppSettings {
         searchSuggestions = defaults.object(forKey: Self.searchSuggestionsKey) as? Bool ?? true
         suggestionLook = SuggestionLook(rawValue: defaults.string(forKey: Self.suggestionLookKey) ?? "") ?? .panel
         savesClipboardHistory = defaults.object(forKey: Self.savesClipboardHistoryKey) as? Bool ?? true
+        showsDictationMic = defaults.object(forKey: Self.showsDictationMicKey) as? Bool ?? true
+        let savedDictation = defaults.data(forKey: Self.openAIDictationKey)
+            .flatMap { try? JSONDecoder().decode(OpenAIDictationOptions.self, from: $0) } ?? OpenAIDictationOptions()
+        openAIDictation = savedDictation
+        let savedTextDictation = defaults.data(forKey: Self.textDictationKey)
+            .flatMap { try? JSONDecoder().decode(OpenAIDictationOptions.self, from: $0) } ?? savedDictation
+        textDictation = savedTextDictation
+        if let data = try? JSONEncoder().encode(savedTextDictation) {
+            defaults.set(data, forKey: Self.textDictationKey)
+        }
         autoArchiveTabs = defaults.bool(forKey: Self.autoArchiveTabsKey)
         autoArchiveDays = max(1, defaults.object(forKey: Self.autoArchiveDaysKey) as? Int ?? 30)
         let hidesShorts = defaults.bool(forKey: Self.hideShortsKey)
@@ -266,10 +317,18 @@ final class AppSettings {
         googleInEnglish = defaults.object(forKey: Self.googleInEnglishKey) as? Bool ?? true
         rejectConsent = defaults.object(forKey: Self.rejectConsentKey) as? Bool ?? true
         blockRedditPrompt = defaults.object(forKey: Self.blockRedditPromptKey) as? Bool ?? true
+        keepsXInBrowser = defaults.object(forKey: Self.keepsXInBrowserKey) as? Bool ?? true
         allowsPageDialogs = defaults.object(forKey: Self.allowsPageDialogsKey) as? Bool ?? true
-        voiceSearchProvider = VoiceSearchProvider(
+        let voiceProvider = VoiceSearchProvider(
             rawValue: defaults.string(forKey: Self.voiceSearchProviderKey) ?? ""
         ) ?? .apple
+        voiceSearchProvider = voiceProvider
+        let textProvider = VoiceSearchProvider(
+            rawValue: defaults.string(forKey: Self.textDictationProviderKey) ?? ""
+        ) ?? voiceProvider
+        textDictationProvider = textProvider
+        // Written once, so changing voice search later doesn't change it too.
+        defaults.set(textProvider.rawValue, forKey: Self.textDictationProviderKey)
         showDebugStats = defaults.object(forKey: Self.showDebugStatsKey) as? Bool ?? true
         showsArchiveButton = defaults.object(forKey: Self.showsArchiveButtonKey) as? Bool ?? true
     }

@@ -60,7 +60,7 @@ struct ErrorView: View {
         switch state {
         case .offline: "wifi.slash"
         case .noInternet, .needsSignIn: "wifi.exclamationmark"
-        case .online: "exclamationmark.triangle"
+        case .online: error.symbol
         }
     }
 
