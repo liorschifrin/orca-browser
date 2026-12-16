@@ -497,8 +497,11 @@ enum TabPersistence {
     }
 
     /// Forgets an archived tab, now that the archive is `list` without it.
-    static func removeArchived(_ id: UUID, list: [ArchivedTab]) throws {
-        queue.sync {}
+    /// A tab just reopened from it is only let go once the session that
+    /// lists it is on disk; otherwise the archive keeps it, as for Undo.
+    static func removeArchived(_ id: UUID, list: [ArchivedTab], reopened: Bool = false) throws {
+        let sessionSaved = queue.sync { !sessionWriteFailed }
+        if reopened, !sessionSaved { return }
         try TabArchive.shared.save(list)
         queue.async { removeArchivedFiles(of: id) }
     }

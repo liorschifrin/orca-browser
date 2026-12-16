@@ -143,7 +143,34 @@ struct TabSessionSafetyTests {
         #expect(failures.remaining == 0)
         #expect(try Data(contentsOf: tabsFolder.appending(path: stateName)) == Data("new".utf8))
     }
+
+    @Test func reopeningAnArchivedTabKeepsItArchivedWhenTheSessionWriteFails() async throws {
+        let store = BrowserStore()
+        await store.restoreSession()
+        store.open("https://example.com/reopen-after-failed-save")
+        let tab = try #require(store.selectedTab)
+        store.open("https://example.com/reopen-other")
+        defer {
+            TabPersistence.failWritesForTesting(nil)
+            store.save()
+            for tab in store.tabs { tab.teardown() }
+            if let list = try? TabArchive.shared.load() {
+                try? TabArchive.shared.save(list.filter { $0.id != tab.id })
+            }
+        }
+        store.close(tab)
+        let entry = try #require(store.archivedTabs.first { $0.id == tab.id })
+        await TabPersistence.waitForDiskForTesting()
+
+        TabPersistence.failWritesForTesting { $0.lastPathComponent == "session.json" }
+        try store.restoreArchived(entry, inBackground: true)
+        #expect(store.tabs.contains { $0.id == tab.id })
+        #expect(!store.archivedTabs.contains { $0.id == tab.id })
+        // Not in the session on disk, so the archive on disk still has it.
+        #expect(try TabArchive.shared.load().contains { $0.id == tab.id })
+    }
 }
+
 
 /// Counts down on the disk queue only.
 private final class Countdown: @unchecked Sendable {

@@ -303,16 +303,16 @@ final class BrowserStore {
             }
         }
         save()
-        try forgetArchived(entry)
+        try forgetArchived(entry, reopened: true)
     }
 
     func deleteArchived(_ entry: ArchivedTab) throws {
         try forgetArchived(entry)
     }
 
-    private func forgetArchived(_ entry: ArchivedTab) throws {
+    private func forgetArchived(_ entry: ArchivedTab, reopened: Bool = false) throws {
         let remaining = archivedTabs.filter { $0.id != entry.id }
-        try TabPersistence.removeArchived(entry.id, list: remaining)
+        try TabPersistence.removeArchived(entry.id, list: remaining, reopened: reopened)
         archivedTabs = remaining
         recentlyClosed.removeAll { $0 == entry.id }
     }
