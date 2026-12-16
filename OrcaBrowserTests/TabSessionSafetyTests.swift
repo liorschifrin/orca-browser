@@ -216,6 +216,58 @@ struct TabSessionSafetyTests {
         }
     }
 
+    /// Two closed tabs, in the archive on disk.
+    private func storeWithTwoArchived() async throws -> (BrowserStore, ArchivedTab, ArchivedTab) {
+        let store = BrowserStore()
+        await store.restoreSession()
+        store.open("https://example.com/archived-a")
+        let a = try #require(store.selectedTab)
+        store.open("https://example.com/archived-b")
+        let b = try #require(store.selectedTab)
+        store.open("https://example.com/stays-open")
+        store.close(a)
+        store.close(b)
+        await TabPersistence.waitForDiskForTesting()
+        return (store,
+                try #require(store.archivedTabs.first { $0.id == a.id }),
+                try #require(store.archivedTabs.first { $0.id == b.id }))
+    }
+
+    @Test func aLaterArchiveWriteKeepsATabReopenedWhileSessionWritesFail() async throws {
+        try await isolated { _ in
+            let (store, a, b) = try await storeWithTwoArchived()
+            defer { for tab in store.tabs { tab.teardown() } }
+
+            TabPersistence.failWritesForTesting { $0.lastPathComponent == "session.json" }
+            try store.restoreArchived(a, inBackground: true)
+            try store.deleteArchived(b)
+            await TabPersistence.waitForDiskForTesting()
+            let onDisk = try TabArchive.shared.load().map(\.id)
+            #expect(onDisk.contains(a.id))
+            #expect(!onDisk.contains(b.id))
+            // Relaunching finds the reopened tab in the archive.
+            #expect(await TabPersistence.loadStartup().archived.contains { $0.id == a.id })
+        }
+    }
+
+    @Test func theArchiveLetsGoOfAReopenedTabOnceSessionWritesRecover() async throws {
+        try await isolated { _ in
+            let (store, a, _) = try await storeWithTwoArchived()
+            defer { for tab in store.tabs { tab.teardown() } }
+
+            TabPersistence.failWritesForTesting { $0.lastPathComponent == "session.json" }
+            try store.restoreArchived(a, inBackground: true)
+            TabPersistence.failWritesForTesting(nil)
+            store.save()
+            await TabPersistence.waitForDiskForTesting()
+            #expect(try !TabArchive.shared.load().contains { $0.id == a.id })
+            // Relaunching restores it as an open tab, not an archived one.
+            let startup = await TabPersistence.loadStartup()
+            #expect(startup.tabs.contains { $0.id == a.id })
+            #expect(!startup.archived.contains { $0.id == a.id })
+        }
+    }
+
     @Test func closingATabWhileRestoringArchivesItWithUndo() async throws {
         try await isolated { _ in
             let store = BrowserStore()

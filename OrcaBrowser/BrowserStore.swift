@@ -318,7 +318,7 @@ final class BrowserStore {
 
     private func forgetArchived(_ entry: ArchivedTab, reopened: Bool = false) throws {
         let remaining = archivedTabs.filter { $0.id != entry.id }
-        try TabPersistence.removeArchived(entry.id, list: remaining, reopened: reopened)
+        try TabPersistence.removeArchived(entry, list: remaining, reopened: reopened)
         archivedTabs = remaining
         recentlyClosed.removeAll { $0 == entry.id }
     }
@@ -383,7 +383,7 @@ final class BrowserStore {
         // The session is saved with the tab before the archive lets go of
         // it, so it is never in neither.
         rejoin(tab)
-        TabPersistence.removeArchivedInBackground(entry.id, list: remaining)
+        TabPersistence.removeArchivedInBackground(entry, list: remaining)
     }
 
     /// A tab coming back to the normal tabs. With only blank tabs there it

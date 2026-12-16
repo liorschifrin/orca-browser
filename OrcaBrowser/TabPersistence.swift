@@ -73,6 +73,8 @@ enum TabPersistence {
                 let sessionFile = directory.appending(path: "session.json")
                 // Each launch tries an unreadable session again.
                 sessionIsUnreadable = false
+                archiveList = nil
+                keptInArchive = []
                 if FileManager.default.fileExists(atPath: sessionFile.path(percentEncoded: false)) {
                     if let data = try? readFile(sessionFile) {
                         if let session = try? JSONDecoder().decode(SavedSession.self, from: data) {
@@ -132,6 +134,12 @@ enum TabPersistence {
     /// again.
     /// Only touched on `queue`.
     nonisolated(unsafe) private static var sessionIsUnreadable = false
+    /// The archive list as the app last gave it. Only touched on `queue`.
+    nonisolated(unsafe) private static var archiveList: [ArchivedTab]?
+    /// Tabs reopened from the archive (by Undo or from the Archive) while
+    /// no session listing them was on disk. Every archive list written
+    /// keeps them until one is. Only touched on `queue`.
+    nonisolated(unsafe) private static var keptInArchive: [ArchivedTab] = []
 
     /// One piece of disk work, prepared on the main thread and run on `queue`.
     nonisolated private enum Write: @unchecked Sendable {
@@ -288,6 +296,7 @@ enum TabPersistence {
             if !sessionWriteFailed {
                 heldFiles.subtract(keep)
                 removeFiles(in: directory, except: keep.union(heldFiles), peeks: peeks.union(heldFiles))
+                releaseKeptInArchive(listed: keep)
             }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
@@ -359,6 +368,8 @@ enum TabPersistence {
             sessionWriteFailed = false
             sessionIsUnreadable = false
             heldFiles = []
+            archiveList = nil
+            keptInArchive = []
         }
     }
 
@@ -440,7 +451,40 @@ enum TabPersistence {
 
     /// Writes the archive list on `queue`, after any list queued before it.
     static func saveArchiveListInBackground(_ list: [ArchivedTab]) {
-        queue.async { try? TabArchive.shared.save(list) }
+        queue.async { try? saveArchive(list) }
+    }
+
+    /// Writes the archive list, with any reopened tab it must still keep.
+    /// Only on `queue`.
+    nonisolated private static func saveArchive(_ list: [ArchivedTab]) throws {
+        archiveList = list
+        let listed = Set(list.map(\.id))
+        try TabArchive.shared.save(list + keptInArchive.filter { !listed.contains($0.id) })
+    }
+
+    /// A session listing reopened tabs is on disk (`listed` are its tabs),
+    /// so the archive can let go of them. Only on `queue`.
+    nonisolated private static func releaseKeptInArchive(listed: Set<UUID>) {
+        guard let list = archiveList, !keptInArchive.isEmpty else { return }
+        let inList = Set(list.map(\.id))
+        // A tab closed again since is in the list itself.
+        let released = keptInArchive.filter { listed.contains($0.id) || inList.contains($0.id) }
+        guard !released.isEmpty else { return }
+        let releasedIDs = Set(released.map(\.id))
+        keptInArchive.removeAll { releasedIDs.contains($0.id) }
+        guard (try? saveArchive(list)) != nil else {
+            keptInArchive += released
+            return
+        }
+        for id in releasedIDs where !inList.contains(id) { removeArchivedFiles(of: id) }
+    }
+
+    /// The archive keeps a reopened tab until a session that lists it is
+    /// saved. Only on `queue`.
+    nonisolated private static func keepInArchive(_ entry: ArchivedTab, list: [ArchivedTab]) {
+        archiveList = list
+        keptInArchive.removeAll { $0.id == entry.id }
+        keptInArchive.append(entry)
     }
 
     static func archivedEntry(for tab: Tab, at date: Date, reason: ArchivedTab.Reason) -> ArchivedTab {
@@ -457,8 +501,10 @@ enum TabPersistence {
         let (source, destination) = (directory, TabArchive.shared.directory)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         save(tabs: tabs, selectedID: selectedID, splits: splits)
-        try queue.sync { try copyFiles(of: ids, from: source, to: destination) }
-        try TabArchive.shared.save(list)
+        try queue.sync {
+            try copyFiles(of: ids, from: source, to: destination)
+            try saveArchive(list)
+        }
     }
 
     /// The same without waiting for the disk, for closing a card, which must
@@ -480,7 +526,7 @@ enum TabPersistence {
             do {
                 try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
                 try copyFiles(of: ids, from: source, to: destination)
-                try TabArchive.shared.save(list)
+                try saveArchive(list)
             } catch {
                 succeeded = false
                 heldFiles.formUnion(ids)
@@ -533,25 +579,32 @@ enum TabPersistence {
 
     /// Forgets an archived tab without waiting for the disk. The list is
     /// written on `queue`, after any list an archiving queued earlier.
-    static func removeArchivedInBackground(_ id: UUID, list: [ArchivedTab]) {
+    static func removeArchivedInBackground(_ entry: ArchivedTab, list: [ArchivedTab]) {
         queue.async {
             // Undo's tab must be in a saved session before the archive lets
-            // go of it. If that failed, the archive keeps it (startup prefers
-            // the archive). If the list can't be written it still names the
-            // tab, so its files must stay.
-            guard !sessionWriteFailed else { return }
-            if (try? TabArchive.shared.save(list)) != nil { removeArchivedFiles(of: id) }
+            // go of it. If that failed, the archive keeps it until one is
+            // (startup prefers the archive). If the list can't be written it
+            // still names the tab, so its files must stay.
+            if sessionWriteFailed {
+                keepInArchive(entry, list: list)
+            } else if (try? saveArchive(list)) != nil {
+                removeArchivedFiles(of: entry.id)
+            }
         }
     }
 
     /// Forgets an archived tab, now that the archive is `list` without it.
     /// A tab just reopened from it is only let go once the session that
     /// lists it is on disk; otherwise the archive keeps it, as for Undo.
-    static func removeArchived(_ id: UUID, list: [ArchivedTab], reopened: Bool = false) throws {
-        let sessionSaved = queue.sync { !sessionWriteFailed }
-        if reopened, !sessionSaved { return }
-        try TabArchive.shared.save(list)
-        queue.async { removeArchivedFiles(of: id) }
+    static func removeArchived(_ entry: ArchivedTab, list: [ArchivedTab], reopened: Bool = false) throws {
+        try queue.sync {
+            if reopened, sessionWriteFailed {
+                keepInArchive(entry, list: list)
+                return
+            }
+            try saveArchive(list)
+            queue.async { removeArchivedFiles(of: entry.id) }
+        }
     }
 
     nonisolated private static func removeArchivedFiles(of id: UUID) {
