@@ -15,7 +15,8 @@ final class SettingsPanelTests: XCTestCase {
 
     func testReopensOnTheLastPage() {
         let model = SettingsPanelModel(defaults: defaults)
-        model.open(.youtube)
+        model.show(.youtube)
+        model.open()
         model.push(.countdowns)
         model.close()
         model.open()
@@ -26,27 +27,16 @@ final class SettingsPanelTests: XCTestCase {
 
     func testClosingKeepsAHalfEditedSite() {
         let model = SettingsPanelModel(defaults: defaults)
-        model.open(.search)
+        model.show(.search)
+        model.open()
         model.push(.searchSites)
         model.edit(site, isNew: true)
         model.siteDraft?.site.name = "Typed"
         model.close()
-        model.open(.search)
+        model.open()
         XCTAssertTrue(model.isEditingSite)
         XCTAssertEqual(model.siteDraft?.site.name, "Typed")
         XCTAssertEqual(model.title, "Add site")
-    }
-
-    func testPickingAnotherPageKeepsAHalfEditedSite() {
-        let model = SettingsPanelModel(defaults: defaults)
-        model.open(.search)
-        model.push(.searchSites)
-        model.edit(site, isNew: false)
-        model.siteDraft?.site.template = "https://example.com/new?q=%s"
-        model.close()
-        model.open(.voice)
-        XCTAssertTrue(model.isEditingSite)
-        XCTAssertEqual(model.siteDraft?.site.template, "https://example.com/new?q=%s")
     }
 
     func testLeavingTheEditorForgetsTheDraft() {

@@ -103,10 +103,8 @@ final class SettingsPanelModel {
         return path.last?.title ?? page.title
     }
 
-    /// Opens on the page used last, or on `page`. An unfinished site wins:
-    /// it ends only with Save or Cancel, never by picking another page.
-    func open(_ page: SettingsPage? = nil) {
-        if let page, !isEditingSite { show(page) }
+    /// Opens where it was left, unfinished site included.
+    func open() {
         isOpen = true
     }
 
