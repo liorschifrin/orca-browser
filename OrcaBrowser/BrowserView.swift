@@ -908,6 +908,9 @@ struct BrowserView: View {
     }
 
     private func openVoiceQuery(_ url: URL) {
+        // Leaving the app may lock the incognito window before the Task runs.
+        let origin = store.submissionOrigin(replacing: false)
+        let isIncognito = store.selectedTab?.isIncognito ?? false
         Task {
             if url.scheme == "com.openai.chat" {
                 let opened = await ChatGPTLink.open(url) { link, appOnly in
@@ -919,7 +922,7 @@ struct BrowserView: View {
                 return
             }
             closeSearch()
-            store.open(url.absoluteString)
+            guard store.apply(SearchSubmission(text: url.absoluteString), from: origin, isIncognito: isIncognito, splitsWith: nil) else { return }
             closeSwitcher()
         }
     }

@@ -223,6 +223,25 @@ struct IncognitoWindowTests {
         #expect(store.incognitoWindow?.tabs.count == 1)
     }
 
+    @Test func aVoiceQueryFinishedAsTheWindowLocksIsDropped() async throws {
+        let store = BrowserStore()
+        let normal = try #require(store.selectedTab)
+        let normalInput = normal.searchText
+        let normalBlank = normal.isBlank
+        _ = store.enterIncognito()
+        defer { store.closeIncognito() }
+        openPage(in: try #require(store.selectedTab))
+        // As openVoiceQuery does: the origin and privacy are taken when
+        // transcription finishes, and the query opens in a Task.
+        let origin = store.submissionOrigin(replacing: false)
+        let isIncognito = store.selectedTab?.isIncognito ?? false
+        let spoken = SearchSubmission(text: "about:blank#private-secret")
+        store.leaveIncognito()
+        #expect(!store.apply(spoken, from: origin, isIncognito: isIncognito, splitsWith: nil))
+        expectNormalTabsUntouched(store, normal: normal, input: normalInput, isBlank: normalBlank)
+        #expect(store.incognitoWindow?.tabs.count == 1)
+    }
+
     @Test func aSubmissionFromAClosedWindowIsDroppedInANewOne() async throws {
         let store = BrowserStore()
         _ = store.enterIncognito()
