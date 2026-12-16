@@ -161,6 +161,11 @@ final class BrowserStore {
         archivedTabs = saved.archived
         isRestoringSession = false
         fileClosedWhileRestoring()
+        // An unlock or activation during restore was ignored above; if the
+        // saved tabs may be readable now, don't wait for the next one.
+        if storageNeedsRetry, UIApplication.shared.isProtectedDataAvailable {
+            Task { await retryUnreadableStorage() }
+        }
         // An early background transition must flush the merged session too;
         // waiting for foreground idle here could otherwise lose the user's tab.
         guard InteractionBudget.shared.isForeground else {
