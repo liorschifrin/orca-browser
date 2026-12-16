@@ -1004,3 +1004,12 @@ final class Tab: Identifiable {
         requestedWebURL = url
     }
 }
+
+#if DEBUG
+extension Tab {
+    /// Tests give an unloaded tab a history to save.
+    func setSavedInteractionStateForTesting(_ state: Data) {
+        savedInteractionState = state
+    }
+}
+#endif

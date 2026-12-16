@@ -101,4 +101,51 @@ struct TabSessionSafetyTests {
         #expect(!exists("\(open.id.uuidString).peek.state"))
         open.teardown()
     }
+
+    @Test func aFailedHistoryWriteIsRetriedByTheNextIdenticalSave() async throws {
+        let open = tab("history-retry")
+        let stateName = "\(open.id.uuidString).state"
+        defer {
+            TabPersistence.failWritesForTesting(nil)
+            open.teardown()
+        }
+        open.setSavedInteractionStateForTesting(Data("history".utf8))
+        TabPersistence.failWritesForTesting { $0.lastPathComponent == stateName }
+        TabPersistence.save(tabs: [open], selectedID: open.id)
+        await TabPersistence.waitForDiskForTesting()
+        #expect(!exists(stateName))
+
+        TabPersistence.failWritesForTesting(nil)
+        TabPersistence.save(tabs: [open], selectedID: open.id)
+        await TabPersistence.waitForDiskForTesting()
+        #expect(try Data(contentsOf: tabsFolder.appending(path: stateName)) == Data("history".utf8))
+    }
+
+    @Test func aFailedHistoryWriteDoesNotUndoANewerQueuedOne() async throws {
+        let open = tab("history-newer")
+        let stateName = "\(open.id.uuidString).state"
+        defer {
+            TabPersistence.failWritesForTesting(nil)
+            open.teardown()
+        }
+        // Only the first history fails; the newer one, queued behind it, lands.
+        let failures = Countdown()
+        TabPersistence.failWritesForTesting { url in
+            guard url.lastPathComponent == stateName, failures.remaining > 0 else { return false }
+            failures.remaining -= 1
+            return true
+        }
+        open.setSavedInteractionStateForTesting(Data("old".utf8))
+        TabPersistence.save(tabs: [open], selectedID: open.id)
+        open.setSavedInteractionStateForTesting(Data("new".utf8))
+        TabPersistence.save(tabs: [open], selectedID: open.id)
+        await TabPersistence.waitForDiskForTesting()
+        #expect(failures.remaining == 0)
+        #expect(try Data(contentsOf: tabsFolder.appending(path: stateName)) == Data("new".utf8))
+    }
+}
+
+/// Counts down on the disk queue only.
+private final class Countdown: @unchecked Sendable {
+    var remaining = 1
 }

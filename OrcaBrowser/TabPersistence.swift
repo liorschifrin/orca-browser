@@ -116,7 +116,8 @@ enum TabPersistence {
 
     /// One piece of disk work, prepared on the main thread and run on `queue`.
     nonisolated private enum Write: @unchecked Sendable {
-        case data(Data, URL)
+        /// A tab's (or its held link's) history.
+        case state(Data, URL, owner: UUID, isPeek: Bool)
         case session(SavedSession, URL)
         case jpeg(UIImage, URL)
         case png(UIImage, URL)
@@ -203,7 +204,7 @@ enum TabPersistence {
 
         for tab in saved {
             if let state = tab.interactionStateForSaving, writtenStates[tab.id] != state {
-                writes.append(.data(state, file(tab.id, "state")))
+                writes.append(.state(state, file(tab.id, "state"), owner: tab.id, isPeek: false))
                 writtenStates[tab.id] = state
             }
             if let image = tab.snapshot, writtenSnapshots[tab.id] != tab.snapshotRevision {
@@ -216,7 +217,7 @@ enum TabPersistence {
             }
             if let peekTab = tab.peek?.tab {
                 if let state = peekTab.interactionStateForSaving, writtenPeekStates[tab.id] != state {
-                    writes.append(.data(state, file(tab.id, "peek.state")))
+                    writes.append(.state(state, file(tab.id, "peek.state"), owner: tab.id, isPeek: true))
                     writtenPeekStates[tab.id] = state
                 }
                 if let image = peekTab.snapshot, writtenPeekSnapshots[tab.id] != peekTab.snapshotRevision {
@@ -261,7 +262,7 @@ enum TabPersistence {
         let directory = directory
         queue.async {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            perform(writes)
+            let unwrittenStates = perform(writes)
             // Files are only let go once a session without them is on disk;
             // after a failed write the old one still lists them, and the next
             // save that lands prunes them instead.
@@ -275,25 +276,37 @@ enum TabPersistence {
                     for (url, image) in pictures where unwrittenPictures[url] === image {
                         unwrittenPictures[url] = nil
                     }
+                    // Histories that didn't make it are written by the next
+                    // save, unless a newer one is already on its way.
+                    for (owner, isPeek, data) in unwrittenStates {
+                        if isPeek {
+                            if writtenPeekStates[owner] == data { writtenPeekStates[owner] = nil }
+                        } else if writtenStates[owner] == data {
+                            writtenStates[owner] = nil
+                        }
+                    }
                     application.endBackgroundTask(backgroundTask)
                 }
             }
         }
     }
 
-    nonisolated private static func perform(_ writes: [Write]) {
+    /// Returns the histories that couldn't be written.
+    nonisolated private static func perform(_ writes: [Write]) -> [(owner: UUID, isPeek: Bool, data: Data)] {
+        var unwrittenStates: [(owner: UUID, isPeek: Bool, data: Data)] = []
         for write in writes {
             switch write {
             case .session(let session, let url):
                 sessionWriteFailed = sessionIsUnreadable || !writeFile(try? JSONEncoder().encode(session), to: url)
-            case .data(let data, let url):
-                writeFile(data, to: url)
+            case .state(let data, let url, let owner, let isPeek):
+                if !writeFile(data, to: url) { unwrittenStates.append((owner, isPeek, data)) }
             case .jpeg(let image, let url):
                 writeFile(image.jpegData(compressionQuality: 0.8), to: url)
             case .png(let image, let url):
                 writeFile(image.pngData(), to: url)
             }
         }
+        return unwrittenStates
     }
 
     /// Writes `data` to `url` atomically; false if it isn't there.
