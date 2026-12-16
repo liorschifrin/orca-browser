@@ -94,7 +94,7 @@ enum AddToPlay {
     /// of it would outlive the incognito window. The shortcut gets it anyway.
     @MainActor
     static func run(with url: URL, tags: [String], isPrivate: Bool) {
-        if !isPrivate { ClipboardCache.shared.copy(url) }
+        if !isPrivate { ClipboardCache.shared.copy(url, fromPrivateTab: false) }
         open(
             shortcut: shortcutName,
             text: input(url: url, tags: tags),

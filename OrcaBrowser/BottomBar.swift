@@ -119,7 +119,7 @@ struct BottomBar: View {
 
             HStack(spacing: 0) {
                 if let url = tab.url {
-                    CopyURLButton(url: url)
+                    CopyURLButton(url: url, isPrivate: tab.isIncognito)
                     if tab.isYouTube {
                         AddToPlayButton(url: url, isPrivate: tab.isIncognito)
                     }
@@ -166,11 +166,12 @@ struct BottomBar: View {
 /// Copies the page address to the clipboard, with a brief checkmark.
 private struct CopyURLButton: View {
     let url: URL
+    let isPrivate: Bool
     @State private var didCopy = false
 
     var body: some View {
         Button {
-            ClipboardCache.shared.copy(url)
+            ClipboardCache.shared.copy(url, fromPrivateTab: isPrivate)
             flash($didCopy)
         } label: {
             CapsuleIcon(systemName: didCopy ? "checkmark" : "doc.on.doc")
