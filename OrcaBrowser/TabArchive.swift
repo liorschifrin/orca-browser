@@ -33,7 +33,7 @@ extension ArchivedTab {
 }
 
 nonisolated struct TabArchive: Sendable {
-    static let shared = TabArchive(directory: URL.applicationSupportDirectory.appending(path: "ArchivedTabs", directoryHint: .isDirectory))
+    static var shared: TabArchive { TabArchive(directory: StorageRoot.url.appending(path: "ArchivedTabs", directoryHint: .isDirectory)) }
     let directory: URL
 
     private var listFile: URL { directory.appending(path: "archive.json") }

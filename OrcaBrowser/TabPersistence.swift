@@ -19,6 +19,17 @@ nonisolated struct SavedPeek: Codable, Sendable {
     var title: String?
 }
 
+/// Where open and archived tabs are kept: Application Support. Tests point
+/// it at a folder of their own.
+nonisolated enum StorageRoot {
+    #if DEBUG
+    nonisolated(unsafe) static var testing: URL?
+    static var url: URL { testing ?? .applicationSupportDirectory }
+    #else
+    static var url: URL { .applicationSupportDirectory }
+    #endif
+}
+
 nonisolated private struct SavedSession: Codable, Sendable {
     var tabs: [SavedTab]
     var selectedID: UUID?
@@ -45,7 +56,7 @@ nonisolated private struct SavedSession: Codable, Sendable {
 /// out the same way, with `archive.json` holding the list.
 @MainActor
 enum TabPersistence {
-    nonisolated private static let directory = URL.applicationSupportDirectory.appending(path: "Tabs", directoryHint: .isDirectory)
+    nonisolated private static var directory: URL { StorageRoot.url.appending(path: "Tabs", directoryHint: .isDirectory) }
 
     nonisolated struct Startup: Sendable {
         var tabs: [SavedTab] = []
@@ -327,6 +338,17 @@ enum TabPersistence {
         queue.sync { failingWrites = fails }
     }
 
+    /// Keeps tabs and the archive in `root` (nil: back to the real folder),
+    /// once the disk work queued so far is done, starting with a clean slate.
+    static func useStorageRootForTesting(_ root: URL?) {
+        queue.sync {
+            StorageRoot.testing = root
+            sessionWriteFailed = false
+            sessionIsUnreadable = false
+            heldFiles = []
+        }
+    }
+
     /// Returns once the disk work queued so far, and what it hands back to
     /// the main thread, is done.
     static func waitForDiskForTesting() async {
@@ -354,7 +376,7 @@ enum TabPersistence {
     /// "Close All", now gone, kept tabs in a folder of their own. They move
     /// to the archive, as closed tabs, and the folder goes once it's saved.
     nonisolated private static func migrateClosedTabs(into archived: [ArchivedTab]) -> [ArchivedTab] {
-        let folder = URL.applicationSupportDirectory.appending(path: "ClosedTabs", directoryHint: .isDirectory)
+        let folder = StorageRoot.url.appending(path: "ClosedTabs", directoryHint: .isDirectory)
         guard FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) else { return archived }
         let listFile = folder.appending(path: "session.json")
         let stashed: [SavedTab]
