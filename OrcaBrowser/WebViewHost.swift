@@ -146,8 +146,9 @@ class WebViewContainer: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard let webView, webView.frame != bounds else { return }
-        // Sideways for a fullscreen video: the page keeps its size.
-        if VideoFullscreen.holdsPageSize(in: window) { return }
+        // Sideways for a fullscreen video: the page keeps its size. Not a page
+        // with no size yet, such as a new tab's, which would stay blank.
+        if VideoFullscreen.holdsPageSize(in: window), !webView.frame.isEmpty { return }
         let isResize = webView.frame.size != bounds.size && !webView.frame.isEmpty
         webView.frame = bounds
         if isResize { onResize?() }

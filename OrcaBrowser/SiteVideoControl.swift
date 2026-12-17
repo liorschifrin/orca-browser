@@ -309,11 +309,13 @@ enum SiteVideoControl {
       };
 
       // Most pages have no video, so the checks start with the first sign of one.
+      // A tab in the background skips them, and catches up when it's back.
       let timer = null;
       const start = () => {
-        if (timer === null) timer = setInterval(report, 500);
+        if (timer === null) timer = setInterval(() => { if (!document.hidden) report(); }, 500);
         report();
       };
+      document.addEventListener('visibilitychange', () => { if (timer !== null && !document.hidden) report(); });
       const onMedia = event => { if (event.target instanceof HTMLVideoElement) start(); };
       for (const type of ['play', 'playing', 'volumechange']) window.addEventListener(type, onMedia, true);
       window.addEventListener('\(detachedAudioEvent)', event => {

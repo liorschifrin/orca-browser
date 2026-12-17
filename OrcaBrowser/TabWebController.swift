@@ -338,6 +338,8 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         // reloaded once; another page arriving allows a new attempt.
         if webView.url.map(XNavigation.destinationKey) != recoveredXURL.map(XNavigation.destinationKey) { recoveredXURL = nil }
         tab?.pageDidCommit()
+        // A new page has no fullscreen video, whatever the old one last said.
+        VideoFullscreen.forget(webView)
         // The tap led here; what this page does next is up to the page.
         lastLinkTap = nil
         // The YouTube countdown and Instagram settings may have changed since this web view
@@ -383,6 +385,8 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
     /// The web content process quit, usually because iOS reclaimed its memory.
     /// The page is gone and the view would stay blank.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // Nor does a page that crashed, which can't report its fullscreen ending.
+        VideoFullscreen.forget(webView)
         tab?.pageProcessDidTerminate()
     }
 
