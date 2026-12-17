@@ -54,10 +54,15 @@ enum CookieBanners {
     /// Bootstrap modal, which draws the dark tint as a separate element. The
     /// filter lists hide the modal (`#cookieModal` and the like) but not the
     /// tint. A modal Bootstrap has opened (it gets `show` or an inline display)
-    /// that still isn't displayed was hidden by a rule, so when no other modal
-    /// is showing, its tint goes too. This happens once per page: the hidden
-    /// modal stays "opened", so a modal the user opens afterwards, still fading
-    /// in, would otherwise look the same and lose its tint and scrolling.
+    /// that still isn't displayed was hidden by a rule, so its tint goes too.
+    /// Bootstrap adds one tint per modal, in the order they open, so only as
+    /// many tints as there are hidden modals go, oldest first, and Bootstrap's
+    /// own lock (`modal-open`) stays while another modal is open or opening. This happens once per page: the hidden modal
+    /// stays "opened", so a modal the user opens afterwards, still fading in,
+    /// would otherwise look the same and lose its tint and scrolling.
+    ///
+    /// Timers, not animation frames: a tab opened in the background gets no
+    /// frames, and would still be dimmed when shown after the ten seconds.
     static let cleanUpScript = """
     (() => {
       if (window.__orcaBannerCleanUp) return;
@@ -71,19 +76,21 @@ enum CookieBanners {
       // Returns whether it removed a dimmer (and Bootstrap's scroll lock with it).
       const clearDimmer = () => {
         if (dimmerCleared) return false;
-        const dimmers = document.querySelectorAll(".modal-backdrop");
+        const dimmers = [...document.querySelectorAll(".modal-backdrop")];
         if (!dimmers.length) return false;
-        const modals = [...document.querySelectorAll(".modal")];
-        if (modals.some(m => getComputedStyle(m).display !== "none")) return false;
-        const hiddenOpen = modals.some(m => m.classList.contains("show") || (m.style.display && m.style.display !== "none"));
+        const hiddenOpen = [...document.querySelectorAll(".modal")].filter(m =>
+          (m.classList.contains("show") || (m.style.display && m.style.display !== "none")) &&
+          getComputedStyle(m).display === "none").length;
         if (!hiddenOpen) {
           // Bootstrap draws the dimmer first and the modal once it has faded in.
           if (!finished) setTimeout(schedule, 300);
           return false;
         }
-        for (const dimmer of dimmers) dimmer.style.setProperty("display", "none", "important");
-        document.body.classList.remove("modal-open");
         dimmerCleared = true;
+        for (const dimmer of dimmers.slice(0, hiddenOpen)) dimmer.style.setProperty("display", "none", "important");
+        // Another modal is open or opening: its lock stays.
+        if (dimmers.length > hiddenOpen) return false;
+        document.body.classList.remove("modal-open");
         return true;
       };
       const cleanUp = () => {
@@ -103,7 +110,8 @@ enum CookieBanners {
         }
         if (!locked && root.scrollHeight <= window.innerHeight + 1) return;
         for (const element of [root, body]) {
-          if (!element) continue;
+          // modal-open left on the body is a modal the user opened.
+          if (!element || element.classList.contains("modal-open")) continue;
           const style = getComputedStyle(element);
           if (style.overflowY === "hidden" || style.overflow === "hidden") {
             element.style.setProperty("overflow", "auto", "important");
@@ -111,7 +119,7 @@ enum CookieBanners {
         }
       };
       const schedule = () => {
-        if (!queued && !finished) { queued = true; requestAnimationFrame(cleanUp); }
+        if (!queued && !finished) { queued = true; setTimeout(cleanUp, 50); }
       };
       const observer = new MutationObserver(schedule);
       // Also watches for <body> arriving, which can be later than this script.
