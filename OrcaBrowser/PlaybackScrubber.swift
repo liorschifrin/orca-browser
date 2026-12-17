@@ -28,6 +28,9 @@ struct PlaybackScrubber: View {
     /// Where you let go, shown until the video gets there.
     @State private var target: Double?
     @State private var lastLiveSeek = Date.distantPast
+    /// Whether a finger is on the line. Unlike the drag's end, this also goes
+    /// back when the system cancels the drag.
+    @GestureState private var isTouching = false
 
     private var clock: PlaybackClock.Reading { tab.clock.reading }
     private var time: Double { dragTime ?? target ?? clock.time }
@@ -66,6 +69,9 @@ struct PlaybackScrubber: View {
         .onChange(of: clock.duration) { prepareImages() }
         .onChange(of: clock.time) { _, now in
             if let target, abs(now - target) < 3 { self.target = nil }
+        }
+        .onChange(of: isTouching) { _, touching in
+            if !touching { letGo() }
         }
         .task(id: target) {
             // The video never got there; show where it really is.
@@ -116,6 +122,7 @@ struct PlaybackScrubber: View {
 
     private func drag(width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0)
+            .updating($isTouching) { _, touching, _ in touching = true }
             .onChanged { value in
                 guard let duration = clock.duration, width > 0 else { return }
                 if dragTime == nil { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
@@ -127,14 +134,21 @@ struct PlaybackScrubber: View {
                     tab.send(.seekTo(time))
                 }
             }
-            .onEnded { _ in
-                if let dragTime {
-                    target = dragTime
-                    tab.send(.seekTo(dragTime))
+            .onEnded { value in
+                // From where you let go, in case the drag's state went first.
+                if let duration = clock.duration, width > 0 {
+                    let time = duration * min(max(value.location.x / width, 0), 1)
+                    target = time
+                    tab.send(.seekTo(time))
                 }
-                dragTime = nil
-                images?.endDrag()
+                letGo()
             }
+    }
+
+    private func letGo() {
+        guard dragTime != nil else { return }
+        dragTime = nil
+        images?.endDrag()
     }
 
     // MARK: - Preview

@@ -421,7 +421,7 @@ enum PlaybackControl {
               qualities: [], quality: 'auto', playingQuality: null, chapters: [],
               videoId: null, sponsorsFor: null, sponsorSecondsLeft: null, storyboard: null };
         if (isEmbed) Object.assign(state, { embedId, onScreen: isOnScreen });
-        if (video) reportClock(video);
+        if (video) reportClock(video); else lastClock = '';
         const text = JSON.stringify(state);
         if (text === lastReport) return;
         lastReport = text;

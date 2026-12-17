@@ -17,7 +17,7 @@ struct PlaybackBar: View {
     var body: some View {
         let state = tab.playback
         VStack(spacing: 0) {
-            if state.canScrub { PlaybackScrubber(tab: tab) }
+            if state.canScrub { PlaybackScrubber(tab: tab).id(ObjectIdentifier(tab)) }
             buttons(state)
         }
         .frame(maxWidth: .infinity)

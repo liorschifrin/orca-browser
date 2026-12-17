@@ -183,6 +183,10 @@ enum SiteVideoControl {
         if (chosenRate !== null && video.playbackRate !== chosenRate) video.playbackRate = chosenRate;
         if (loops !== null) video.loop = loops;
         if (wantsCaptions !== null) showCaptions(video, wantsCaptions);
+        // Muted stays muted. Sound comes back through the app (needsSound),
+        // which skips a tab that isn't on screen.
+        // Not one you just gave sound with the page's own button.
+        if (wantsSound === false && !video.muted && !isTapped(video)) video.muted = true;
       };
 
       const findCurrent = () => {
@@ -194,7 +198,7 @@ enum SiteVideoControl {
           if (isPlaying && (isTrack(video) || hasSound(video))) wanted.add(video);
           // The tap may be what paused it.
           if ((isPlaying || video.currentTime > 0) && isTapped(video)) wanted.add(video);
-          if (isPost() && inView.has(video)) wanted.add(video);
+          if (isPost() && inView.has(video) && !(isX && !canSound(video))) wanted.add(video);
           // What a feed plays as you scroll, except X's GIFs, which have no sound.
           if (isFeedSite && isPlaying && inView.has(video) && !(isX && !canSound(video))) wanted.add(video);
           // With sound on, a feed's next video starts silent but is about to get sound too.
@@ -233,15 +237,18 @@ enum SiteVideoControl {
           if (isTrack(video)) Object.assign(state, { scrubs: true, isAudio: true });
           if (isFeedSite) {
             const given = soundGiven.get(video) || { count: 0, time: -Infinity };
+            // Counted where the app gives it, as it skips tabs that aren't on screen.
             const needsSound = wantsSound === true && video.muted && !video.paused
               && given.count < 3 && performance.now() - given.time > 500;
-            if (needsSound) soundGiven.set(video, { count: given.count + 1, time: performance.now() });
             Object.assign(state, { scrubs: true, muted: video.muted, needsSound,
                                    loops: loops ?? (video.loop || replayed.has(video)) });
           }
         }
         const text = JSON.stringify(state);
         if (text !== lastReport) { lastReport = text; post(state); }
+        // The app forgets the clock of a player with no video, so the next one
+        // must be told again even if it's at the same place.
+        if (!video) lastClock = '';
         reportClock();
       };
       const reportClock = () => {
@@ -280,6 +287,10 @@ enum SiteVideoControl {
         setRate: rate => withVideo(video => { chosenRate = rate; apply(video); }),
         setMuted: muted => withVideo(video => {
           wantsSound = !muted;
+          if (!muted) {
+            const given = soundGiven.get(video) || { count: 0 };
+            soundGiven.set(video, { count: given.count + 1, time: performance.now() });
+          }
           if (isX && video.muted !== muted) xSoundButton(video, muted)?.click();
           video.muted = muted;
           if (!muted && video.volume === 0) video.volume = 1;

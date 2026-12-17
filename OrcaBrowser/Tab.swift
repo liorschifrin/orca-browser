@@ -1007,7 +1007,17 @@ final class Tab: Identifiable {
     /// Tells the page whether it's on screen, so YouTube countdowns wait
     /// while it isn't, and Instagram videos only count while you see them.
     func setOnScreen(_ onScreen: Bool) {
+        let isReturning = onScreen && !isOnScreen
         isOnScreen = onScreen
+        // A video that asked for sound meanwhile gets it now.
+        if isReturning {
+            for player in embeds.players where player.state.needsSound {
+                webView?.callAsyncJavaScript(
+                    PlaybackControl.Command.setMuted(false).script, arguments: [:],
+                    in: player.frame.info, in: player.frame.world
+                ) { _ in }
+            }
+        }
         webView?.evaluateJavaScript(YouTubeSpeedBumps.onScreenScript(onScreen), in: nil, in: YouTubeSpeedBumps.world)
         webView?.evaluateJavaScript(YouTubeSpeedBumps.onScreenScript(onScreen), in: nil, in: InstagramLimits.world)
     }
