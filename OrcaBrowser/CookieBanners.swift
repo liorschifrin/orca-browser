@@ -55,8 +55,9 @@ enum CookieBanners {
     /// filter lists hide the modal (`#cookieModal` and the like) but not the
     /// tint. A modal Bootstrap has opened (it gets `show` or an inline display)
     /// that still isn't displayed was hidden by a rule, so when no other modal
-    /// is showing, its tint goes too. A modal the user opens is displayed, so
-    /// its tint stays.
+    /// is showing, its tint goes too. This happens once per page: the hidden
+    /// modal stays "opened", so a modal the user opens afterwards, still fading
+    /// in, would otherwise look the same and lose its tint and scrolling.
     static let cleanUpScript = """
     (() => {
       if (window.__orcaBannerCleanUp) return;
@@ -65,9 +66,11 @@ enum CookieBanners {
       const lockClasses = ["sp-message-open", "fides-no-scroll", "ot-sdk-lock", "didomi-popup-open", "cmplz-blocked"];
       let queued = false;
       let finished = false;
+      let dimmerCleared = false;
       let observedBody = null;
       // Returns whether it removed a dimmer (and Bootstrap's scroll lock with it).
       const clearDimmer = () => {
+        if (dimmerCleared) return false;
         const dimmers = document.querySelectorAll(".modal-backdrop");
         if (!dimmers.length) return false;
         const modals = [...document.querySelectorAll(".modal")];
@@ -80,6 +83,7 @@ enum CookieBanners {
         }
         for (const dimmer of dimmers) dimmer.style.setProperty("display", "none", "important");
         document.body.classList.remove("modal-open");
+        dimmerCleared = true;
         return true;
       };
       const cleanUp = () => {

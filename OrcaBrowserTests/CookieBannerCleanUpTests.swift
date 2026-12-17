@@ -28,14 +28,14 @@ struct CookieBannerCleanUpTests {
     /// Opens the cookie modal the way Bootstrap does: tint first, modal once
     /// the tint has faded in.
     private let openModal = """
-    const tint = document.createElement("div");
+    { const tint = document.createElement("div");
     tint.className = "modal-backdrop fade show";
     document.body.appendChild(tint);
     setTimeout(() => {
       const modal = document.getElementById("cookieModal");
       modal.style.display = "block";
       modal.classList.add("show");
-    }, 150);
+    }, 150); }
     """
 
     private func loadedWebView(_ html: String) async throws -> WKWebView {
@@ -81,5 +81,37 @@ struct CookieBannerCleanUpTests {
         _ = try await web.evaluateJavaScript(openModal + "; true")
         try await Task.sleep(for: .seconds(1.5))
         #expect(try await tintDisplay(web) == "block")
+    }
+
+    /// The cookie modal stays "opened" while hidden, so a modal the user opens
+    /// next, while it fades in, must not be taken for it.
+    @Test func aModalOpenedAfterTheCleanUpKeepsItsTint() async throws {
+        let web = try await loadedWebView(page(hidden: true))
+        defer { web.removeFromSuperview() }
+        _ = try await web.evaluateJavaScript(CookieBanners.cleanUpScript)
+        _ = try await web.evaluateJavaScript(openModal + "; true")
+        for _ in 0..<30 {
+            if try await tintDisplay(web) == "none" { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(try await tintDisplay(web) == "none")
+        _ = try await web.evaluateJavaScript("""
+        { document.body.classList.add("modal-open");
+        const tint = document.createElement("div");
+        tint.id = "otherTint";
+        tint.className = "modal-backdrop fade show";
+        document.body.appendChild(tint);
+        setTimeout(() => {
+          const modal = document.getElementById("other");
+          modal.style.display = "block";
+          modal.classList.add("show");
+        }, 150); }
+        true
+        """)
+        try await Task.sleep(for: .seconds(1.5))
+        let state = try await web.evaluateJavaScript(
+            "getComputedStyle(document.getElementById('otherTint')).display + ' ' + document.body.classList.contains('modal-open')"
+        ) as? String
+        #expect(state == "block true")
     }
 }
