@@ -69,6 +69,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
                 WeakMessageHandler(self), contentWorld: SiteVideoControl.world, name: name
             )
         }
+        configuration.userContentController.add(
+            WeakMessageHandler(self), contentWorld: .defaultClient, name: LinkPress.messageName
+        )
         // Instagram's reel count is reported from its own script world.
         configuration.userContentController.add(
             WeakMessageHandler(self), contentWorld: InstagramLimits.world, name: InstagramLimits.messageName
@@ -113,6 +116,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             )
         }
         webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: LinkPress.messageName, contentWorld: .defaultClient
+        )
+        webView.configuration.userContentController.removeScriptMessageHandler(
             forName: InstagramLimits.messageName, contentWorld: InstagramLimits.world
         )
         webView.stopLoading()
@@ -155,6 +161,12 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         switch message.name {
+        case LinkPress.messageName:
+            guard !webView.isHidden, webView.window != nil,
+                  let onPreviewLink = (webView.superview as? WebViewContainer)?.onPreviewLink,
+                  let address = message.body as? String, let url = URL(string: address),
+                  let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return }
+            onPreviewLink(url)
         case BackgroundPlayback.pictureInPictureMessageName:
             guard let body = message.body as? [String: Any], let active = body["active"] as? Bool else { return }
             tab?.pictureInPictureChanged(active: active)
@@ -203,6 +215,8 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
            let webURL = XNavigation.webURL(forSafariURL: url) ?? XNavigation.webURL(forPromotedLink: url) {
             decisionHandler(.cancel)
             if XNavigation.webURL(forSafariURL: url) != nil {
+                // X's own redirect, not a tap, hands this page on.
+                if action.navigationType != .linkActivated { tab?.historyHandsOn(to: webURL) }
                 recoverXNavigation(to: webURL)
             } else {
                 // A promo link is the user's own tap, so it can't loop.
@@ -250,6 +264,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             ContentBlocker.shared.willNavigate(webView.configuration.userContentController, to: url)
             prepareUserAgent(for: url) { ready in decisionHandler(ready ? Self.allowWithoutApps : .cancel) }
             return
+        }
+        if isMainFrame {
+            tab?.mainFrameRequestIsGET = action.request.httpMethod?.uppercased() ?? "GET" == "GET"
         }
         decisionHandler(Self.allowWithoutApps)
     }
@@ -355,9 +372,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         )
         // The X pop-up script only acts once it's told the setting is on.
         webView.evaluateJavaScript(XAppPrompt.setScript(enabled: AppSettings.shared.keepsXInBrowser))
-        // Hidden banners often leave the page unable to scroll.
+        // Hidden banners often leave the page unable to scroll, or dimmed.
         if ContentBlocker.shared.hidesBanners(on: webView.url, privateRules: tab?.privateRules) {
-            webView.evaluateJavaScript(CookieBanners.unlockScrollScript)
+            webView.evaluateJavaScript(CookieBanners.cleanUpScript)
         }
     }
 
@@ -371,6 +388,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         if AppSettings.shared.keepsXInBrowser, !wasReplaced,
            let failed = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
            let url = XNavigation.webURL(forSafariURL: failed) {
+            tab?.historyHandsOn(to: url)
             recoverXNavigation(to: url)
             return
         }

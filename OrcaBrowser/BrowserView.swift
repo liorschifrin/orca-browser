@@ -46,7 +46,7 @@ struct BrowserView: View {
     @State private var debugStatsHome = CGRect.zero
     #endif
     @State private var switcherReloadTrigger = 0
-    @State private var isShowingSettings = false
+    @State private var settingsPanel = SettingsPanelModel()
     @State private var isShowingHistory = false
     @State private var isShowingArchive = false
     /// Tabs were added while History was open; the switcher catches up when it closes.
@@ -152,6 +152,13 @@ struct BrowserView: View {
                     onOpenBackground: {
                         if let page = takePeek(of: tab) { store.adoptPreview(page, inBackground: true) }
                     },
+                    onOpenLink: { link, inBackground in
+                        if inBackground {
+                            store.openInBackground(link)
+                        } else {
+                            store.open(SearchSubmission(text: link.absoluteString, url: link))
+                        }
+                    },
                     onOpen: { url in
                         tab.dismissPeek()
                         tab.load(url)
@@ -160,6 +167,9 @@ struct BrowserView: View {
                 )
                 .id(peek.tab.id)
             }
+
+            // Opened from the switcher's gear, which stays usable below it.
+            SettingsPanel(model: settingsPanel, settings: settings, bottomInset: barHeight)
 
             // Always in the view tree, just invisible when closed. A text
             // field that already exists can take the keyboard instantly;
@@ -390,7 +400,7 @@ struct BrowserView: View {
                 onOpen: { url in
                     isShowingHistory = false
                     Task {
-                        store.open(url.absoluteString)
+                        store.open(SearchSubmission(text: url.absoluteString, url: url))
                         closeSwitcher()
                     }
                 },
@@ -432,9 +442,6 @@ struct BrowserView: View {
             Text(shown.dialog.message)
         }
         .onChange(of: [dialogTab?.dialog?.id, shownDialog?.dialog.id, shownDialog?.tab.dialog?.id]) { updateShownDialog() }
-        .sheet(isPresented: $isShowingSettings) {
-            SettingsView(settings: settings, onDone: { isShowingSettings = false })
-        }
         // Every so often, unload tabs that have sat unused for a while.
         .task {
             PerformanceTrace.signposter.emitEvent("Browser shell mounted")
@@ -733,13 +740,14 @@ struct BrowserView: View {
                     onPreviewLink: { url in
                         store.focusSplitPage(tab)
                         guard tab.id == store.selectedTabID else { return }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         tab.openPeek(url)
                     },
                     onVisible: {
                         tab.finishRestoringIfVisible()
                         tab.reloadAfterCrashIfVisible()
                     },
-                    onTouch: { store.focusSplitPage(tab) },
+                    onTouch: { _ in store.focusSplitPage(tab) },
                     onResize: { tab.pageScrolled() }
                 )
                 .frame(width: frame.width, height: frame.height)
@@ -836,7 +844,9 @@ struct BrowserView: View {
             } else if tab.isBlank {
                 StartView()
             } else if let error = tab.loadError {
-                ErrorView(error: error, retry: tab.retryFailedLoad)
+                ErrorView(error: error, retry: tab.retryFailedLoad) { url in
+                    store.open(SearchSubmission(text: "", url: url))
+                }
             }
         }
         .frame(width: frame.width, height: frame.height)
@@ -864,6 +874,7 @@ struct BrowserView: View {
                         onShowTabs: openSwitcher,
                         tabsMenu: { tabsMenu },
                         onShowBuildNotes: { isShowingBuildNotes = true },
+                        onNetworkSignIn: { store.open(SearchSubmission(text: "", url: NetworkStatus.signInURL)) },
                         onVoiceSearch: openVoiceQuery
                     )
                     // Put the address strip just above the physical bottom edge.
@@ -882,11 +893,22 @@ struct BrowserView: View {
                         voiceQuery: voiceQuery,
                         onVoiceSearch: openVoiceQuery,
                         isInIncognitoWindow: store.space == .incognito,
-                        onToggleIncognito: toggleIncognito,
-                        onArchive: { isShowingArchive = true },
-                        onHistory: { isShowingHistory = true },
-                        onSettings: { isShowingSettings = true }
+                        onToggleIncognito: {
+                            closeSettings()
+                            toggleIncognito()
+                        },
+                        onArchive: {
+                            closeSettings()
+                            isShowingArchive = true
+                        },
+                        onHistory: {
+                            closeSettings()
+                            isShowingHistory = true
+                        },
+                        settingsPanel: settingsPanel
                     )
+                    // Its list of settings pages opens over the Undo button.
+                    .zIndex(1)
                     // `barHeight` was measured after the browser bar's negative
                     // bottom padding, so this lands the button row exactly
                     // where the browser bar's is. No padding of its own.
@@ -1010,6 +1032,7 @@ struct BrowserView: View {
 
     /// New tabs start with the previous search or entry selected.
     private func openSearch(editing url: URL? = nil, inSplit: Bool = false) {
+        closeSettings()
         InteractionBudget.shared.interacted()
         searchOpensInSplit = inSplit
         editingURL = url
@@ -1042,7 +1065,13 @@ struct BrowserView: View {
         isSwitching = true
     }
 
+    private func closeSettings() {
+        guard settingsPanel.isOpen else { return }
+        withAnimation(SettingsPanel.motion(opening: false)) { settingsPanel.close() }
+    }
+
     private func closeSwitcher() {
+        closeSettings()
         withAnimation(.easeOut(duration: 0.15)) {
             isSwitching = false
             barMix = 0

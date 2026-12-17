@@ -60,7 +60,7 @@ final class Tab: Identifiable {
     /// covering a page that is still loaded underneath.
     var canGoBack: Bool { historyCanGoBack || loadError?.coversPage == true }
 
-    @ObservationIgnored private var lastRecordedURL: URL?
+    @ObservationIgnored private var historyTitles = HistoryTitleTracker()
 
     /// True until something has been loaded: a brand-new, empty tab.
     private(set) var isBlank = true
@@ -129,6 +129,8 @@ final class Tab: Identifiable {
     @ObservationIgnored private var crashedRepeatedly = false
     /// This web view has shown a page, which stays behind a failed load.
     @ObservationIgnored private var hasCommittedPage = false
+    /// Whether the latest page request was a GET, for `LoadError.retriesSafely`.
+    @ObservationIgnored var mainFrameRequestIsGET = true
 
     /// True from the moment a web view is re-created for an unloaded tab until
     /// its page shows up. The browser covers the gap with the card's picture.
@@ -157,6 +159,11 @@ final class Tab: Identifiable {
         /// The load failed before replacing the page, which is still there
         /// behind the error. Back and Reload return to it.
         var coversPage = false
+        /// Set for failures that came from the connection rather than the site.
+        var connectionProblem: URLError.Code?
+        /// The failed request was a plain page load, so loading its address
+        /// again is the same request. A form that sent data isn't.
+        var retriesSafely = true
     }
 
     @ObservationIgnored private var requestedWebURL: URL?
@@ -379,6 +386,9 @@ final class Tab: Identifiable {
         return "New Tab"
     }
 
+    /// The page came over plain http, so it isn't encrypted.
+    var isNotSecure: Bool { url?.scheme?.lowercased() == "http" }
+
     /// True while the tab is showing a YouTube page.
     var isYouTube: Bool { url.map(Self.isYouTube) ?? false }
 
@@ -415,15 +425,54 @@ final class Tab: Identifiable {
 
     /// Tells the history about a new address or a new title for this one.
     /// A new address arrives with the *previous* page's title still showing,
-    /// so it's recorded without one; the real title follows.
+    /// so it's recorded without one; the real title follows, and also goes to
+    /// an address X handed on to this one (see `historyHandsOn`).
     private func recordHistory(urlChanged: Bool, titleChanged: Bool) {
         guard !isIncognito, !isClosed, !isRestoring, loadError == nil, let url else { return }
-        if urlChanged || lastRecordedURL != url {
-            lastRecordedURL = url
+        if urlChanged || historyTitles.current != url {
+            historyTitles.arrive(at: url)
             HistoryStore.deferVisit(url, title: nil, isNew: true)
+            nameMediaViewer(url)
         } else if titleChanged, let title {
-            HistoryStore.deferVisit(url, title: title, isNew: false)
+            // X's viewer keeps showing the title of the page under it.
+            if XPostTitle.post(forMediaViewer: url) != nil,
+               XPostTitle.isLeftOver(title, from: mediaViewerOpeningTitle) { return }
+            nameHistory(title)
         }
+    }
+
+    private func nameHistory(_ title: String) {
+        for address in historyTitles.named(title) {
+            HistoryStore.deferVisit(address, title: title, isNew: false)
+        }
+    }
+
+    /// The title showing when X's photo or video viewer opened.
+    @ObservationIgnored private var mediaViewerOpeningTitle: String?
+
+    /// X's photo and video viewer keeps the title of the page under it
+    /// ("Home / X"), so it's named after its post. A title the page itself
+    /// gives later (when opened directly) still counts if the lookup fails.
+    private func nameMediaViewer(_ url: URL) {
+        guard let post = XPostTitle.post(forMediaViewer: url) else {
+            mediaViewerOpeningTitle = nil
+            return
+        }
+        mediaViewerOpeningTitle = title
+        Task { @MainActor [weak self] in
+            guard let title = await XPostTitle.lookUp(post), let self else { return }
+            if historyTitles.current == url {
+                nameHistory(title)
+            } else {
+                HistoryStore.deferVisit(url, title: title, isNew: false)
+            }
+        }
+    }
+
+    /// The page is being sent on to `url` before it finished (X handing it
+    /// to its app, reopened here); `url`'s title also names this address.
+    func historyHandsOn(to url: URL) {
+        historyTitles.handOn(to: url)
     }
 
     /// Scrolling makes the picture out of date; refresh it once the finger
@@ -867,6 +916,7 @@ final class Tab: Identifiable {
     private static let pauseScript = "window.__orcaPauseVideos?.()"
 
     func pageDidFinish() {
+        NetworkStatus.shared.pageDidLoad()
         if isRestoring {
             restoreNavigationFinished = true
             finishRestoringIfVisible()
@@ -1036,6 +1086,8 @@ final class Tab: Identifiable {
         restoreFinishTask?.cancel()
         restoreFinishTask = nil
         endRestoring()
+        let code = nsError.domain == NSURLErrorDomain ? URLError.Code(rawValue: nsError.code) : nil
+        let connectionProblem = code.flatMap { $0.isConnectionProblem ? $0 : nil }
         loadError = LoadError(
             message: nsError.localizedDescription,
             failedURL: AppSettings.shared.keepsXInBrowser
@@ -1048,8 +1100,11 @@ final class Tab: Identifiable {
                 NSURLErrorNetworkConnectionLost, NSURLErrorCannotConnectToHost,
                 NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed].contains(nsError.code)
                 ? "wifi.exclamationmark" : "exclamationmark.triangle",
-            coversPage: beforeCommit && hasCommittedPage
+            coversPage: beforeCommit && hasCommittedPage,
+            connectionProblem: connectionProblem,
+            retriesSafely: mainFrameRequestIsGET
         )
+        if connectionProblem != nil { NetworkStatus.shared.pageFailedToConnect() }
     }
 
     /// Keep a web destination for retry instead of an app URL from a redirect.
