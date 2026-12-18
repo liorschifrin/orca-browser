@@ -298,6 +298,10 @@ struct BrowserView: View {
                 Translation.forgetChromeAvailability()
             } else {
                 HoldMenu.shared.dismiss()
+                // Already on the way out: by the time the app is in the
+                // background its pages are hidden, and X plays its video again
+                // when the page shows.
+                for tab in store.visibleTabs { tab.pauseSiteVideos() }
                 // The incognito window never survives leaving the app: coming
                 // back shows the last normal tab, as if it had never existed.
                 if scenePhase == .background { lockIncognito() }
@@ -491,22 +495,28 @@ struct BrowserView: View {
         }
     }
 
-    /// The tab whose video the playback bar controls: the current one, or the
-    /// page beside it, so the bar stays while you use the other page.
-    private var playbackTab: Tab? { store.visibleTabs.first(where: \.playback.isAvailable) }
+    /// The tab with a YouTube video, for the sponsor skip button: the current
+    /// one, or the page beside it.
+    private var youTubeTab: Tab? { store.visibleTabs.first(where: { $0.playback.isAvailable && !$0.playback.isSite }) }
 
     private var chaptersTab: Tab? { store.visibleTabs.first(where: \.isShowingChapters) }
 
+    /// The tab whose video the playback bar controls: the current one, or the
+    /// page beside it, so the bar stays while you use the other page. Only
+    /// videos whose kind of bar (YouTube or other sites) is turned on count.
+    private var barTab: Tab? { store.visibleTabs.first(where: { settings.showsBar(for: $0.playback) }) }
+
     /// Room the playback bar takes above the bottom bar: none unless there's
-    /// a watch page on screen.
+    /// a video to control on screen.
     private var playbackBarHeight: CGFloat {
-        settings.showsPlaybackBar && playbackTab != nil ? PlaybackBar.height : 0
+        guard let state = barTab?.playback else { return 0 }
+        return PlaybackBar.height(for: state)
     }
 
     /// Seconds the skip button would jump past the sponsored segment
     /// playing now; nil when there's no such segment (or no button).
     private var sponsorSecondsLeft: Int? {
-        guard settings.showsSponsorSkip, let playback = playbackTab?.playback,
+        guard settings.showsSponsorSkip, let playback = youTubeTab?.playback,
               let seconds = playback.sponsorSecondsLeft, seconds > 0 else { return nil }
         return seconds
     }
@@ -751,7 +761,7 @@ struct BrowserView: View {
 
             // Before the bars, so it slides in from under them.
             ZStack {
-                if let tab = playbackTab, let seconds = sponsorSecondsLeft {
+                if let tab = youTubeTab, let seconds = sponsorSecondsLeft {
                     SponsorSkipButton(seconds: seconds) { tab.send(.skipSponsor) }
                         .transition(.move(edge: .bottom))
                 }
@@ -760,7 +770,7 @@ struct BrowserView: View {
             .padding(.bottom, barHeight + playbackBarHeight)
             .animation(.easeOut(duration: 0.25), value: sponsorSecondsLeft != nil)
 
-            if let tab = playbackTab, settings.showsPlaybackBar {
+            if let tab = barTab {
                 PlaybackBar(tab: tab)
                     .padding(.bottom, barHeight)
             }
