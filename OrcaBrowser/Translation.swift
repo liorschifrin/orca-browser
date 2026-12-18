@@ -11,8 +11,12 @@ enum Translation {
     /// Only the device's first language counts as one the user reads: the
     /// others may be there for typing or dictation, and the user may still
     /// want pages in them translated.
-    nonisolated static func isForeign(declared: String, text: String) -> Bool {
-        guard let readable = primaryLanguage else { return false }
+    nonisolated static func isForeign(
+        declared: String, text: String, preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> Bool {
+        guard let readable = preferredLanguages.first.flatMap({
+            Locale(identifier: $0).language.languageCode?.identifier
+        }) else { return false }
 
         let recognizer = NLLanguageRecognizer()
         recognizer.processString(text)
@@ -26,11 +30,6 @@ enum Translation {
         guard let code = Locale(identifier: declared).language.languageCode?.identifier,
               !declared.isEmpty else { return false }
         return readable != code
-    }
-
-    /// The language code of the device's first preferred language, e.g. "en".
-    nonisolated static var primaryLanguage: String? {
-        Locale.preferredLanguages.first.flatMap { Locale(identifier: $0).language.languageCode?.identifier }
     }
 
     private static func chromeURL(for url: URL) -> URL? {
