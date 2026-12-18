@@ -1,9 +1,35 @@
 import XCTest
+import UIKit
 @testable import OrcaBrowser
 
 final class SearchProviderTests: XCTestCase {
     let providers = SearchProvider.builtIns
     var youtube: SearchProvider { providers.first { $0.id == "youtube" }! }
+
+    func testPickerFiltersEnabledProvidersWithoutRequiringAFirstWord() {
+        let custom = SearchProvider(name: "Book Search", shortcuts: ["bk"], template: "https://library.example/?q=%s")
+        var disabled = youtube
+        disabled.isEnabled = false
+        let sites = [disabled, custom]
+        for filter in ["", "  ", "OK SE", "BK", "library"] {
+            XCTAssertEqual(SearchProvider.pickerMatches(for: filter, in: sites).map(\.id), [custom.id])
+        }
+        XCTAssertTrue(SearchProvider.pickerMatches(for: "youtube", in: sites).isEmpty)
+    }
+
+    @MainActor
+    func testPickerRequiresCollapsedCaretAtEnd() {
+        let field = UITextView()
+        field.text = "🌊 search "
+        let selection = ChipTextField.Selection()
+        selection.field = field
+        field.selectedRange = NSRange(location: 2, length: 0)
+        XCTAssertFalse(selection.isAtEnd)
+        field.selectAll(nil)
+        XCTAssertFalse(selection.isAtEnd)
+        field.selectedRange = NSRange(location: field.textStorage.length, length: 0)
+        XCTAssertTrue(selection.isAtEnd)
+    }
 
     func testAllBuiltInsAreValidAndRender() throws {
         for provider in providers {

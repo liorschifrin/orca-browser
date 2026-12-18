@@ -23,6 +23,17 @@ struct FieldSelectionRequest: Equatable {
 /// It's a text view rather than a text field: a text field drops image
 /// characters while it's being edited. Long text wraps, up to a few lines.
 struct ChipTextField: UIViewRepresentable {
+    /// Read UIKit's live selection on a button tap, including changes made by dragging.
+    final class Selection {
+        weak var field: UITextView?
+
+        var isAtEnd: Bool {
+            guard let field, field.markedTextRange == nil else { return false }
+            return field.selectedRange == NSRange(location: field.textStorage.length, length: 0)
+        }
+    }
+
+    let selection: Selection
     let placeholder: String
     /// What's typed after the chip (or all of it when there is no chip).
     @Binding var text: String
@@ -70,6 +81,7 @@ struct ChipTextField: UIViewRepresentable {
 
     func makeUIView(context: Context) -> Field {
         let field = Field()
+        selection.field = field
         field.coordinator = context.coordinator
         field.delegate = context.coordinator
         field.font = .preferredFont(forTextStyle: .body)

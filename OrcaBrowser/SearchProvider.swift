@@ -155,6 +155,16 @@ struct SearchProvider: Codable, Identifiable, Equatable {
         suggestions(for: input, in: providers).first
     }
 
+    static func pickerMatches(for filter: String, in providers: [Self]) -> [Self] {
+        let term = normalize(filter)
+        return providers.filter { provider in
+            provider.isEnabled && (term.isEmpty ||
+                ([provider.name, provider.domain] + provider.shortcuts).contains {
+                    $0.localizedCaseInsensitiveContains(term)
+                })
+        }
+    }
+
     /// Offered only while the first word is still being typed: once a space
     /// follows it, it wasn't a site after all.
     static func suggestions(for input: String, in providers: [Self]) -> [Self] {
