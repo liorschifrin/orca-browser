@@ -24,11 +24,20 @@ final class SearchProviderTests: XCTestCase {
         let selection = ChipTextField.Selection()
         selection.field = field
         field.selectedRange = NSRange(location: 2, length: 0)
-        XCTAssertFalse(selection.isAtEnd)
+        XCTAssertFalse(selection.canPickProvider(for: field.text))
         field.selectAll(nil)
-        XCTAssertFalse(selection.isAtEnd)
+        XCTAssertFalse(selection.canPickProvider(for: field.text))
         field.selectedRange = NSRange(location: field.textStorage.length, length: 0)
-        XCTAssertTrue(selection.isAtEnd)
+        XCTAssertTrue(selection.canPickProvider(for: field.text))
+        XCTAssertFalse(selection.canPickProvider(for: "🌊 search"))
+    }
+
+    func testPickerRanksExactShortcutsBeforePartialMatches() {
+        let w = SearchProvider.pickerMatches(for: "w", in: providers)
+        XCTAssertEqual(w.first?.id, "wikipedia")
+        XCTAssertFalse(w.contains { $0.id == "google" })
+        XCTAssertEqual(SearchProvider.pickerMatches(for: " A ", in: providers).first?.id, "amazon")
+        XCTAssertEqual(SearchProvider.pickerMatches(for: "tube", in: providers).first?.id, "youtube")
     }
 
     func testAllBuiltInsAreValidAndRender() throws {

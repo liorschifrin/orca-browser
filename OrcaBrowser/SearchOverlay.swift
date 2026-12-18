@@ -631,6 +631,8 @@ struct SearchOverlay: View {
     }
 
     private func finishPicking(_ provider: SearchProvider? = nil) {
+        // Finish IME composition while the field is still bound to the filter.
+        selection.field?.unmarkText()
         if let provider {
             activeProvider = provider
             typedShortcut = nil
@@ -662,9 +664,10 @@ struct SearchOverlay: View {
     private var queryField: some View {
         let placeholder = providerFilter != nil ? "Filter search providers"
             : activeProvider.map { "Search \($0.name)" } ?? "Search or enter address"
-        let input = Binding<String>(
-            get: { providerFilter ?? text },
-            set: { if providerFilter != nil { providerFilter = $0 } else { text = $0 } }
+        // Late keyboard callbacks from the picker must never edit the saved query.
+        let input = providerFilter == nil ? $text : Binding<String>(
+            get: { providerFilter ?? "" },
+            set: { if providerFilter != nil { providerFilter = $0 } }
         )
         return ChipTextField(
             selection: selection,
@@ -784,7 +787,7 @@ struct SearchOverlay: View {
             finishPicking()
             return
         }
-        if text.hasSuffix(" "), selection.isAtEnd {
+        if selection.canPickProvider(for: text) {
             isShowingClipboard = false
             isShowingOtherSuggestions = false
             providerFilter = ""
