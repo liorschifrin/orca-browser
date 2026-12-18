@@ -22,7 +22,8 @@ def failure(code, item):
     if code in (0, 3):  # 3: another branch took the slot first
         return None
     reason = {
-        5: 'Xcode can’t sign. Sign in on the Mac: Xcode > Settings > Accounts > +.',
+        5: f'Xcode couldn’t sign “{item["label"]}”. If Xcode is signed out, sign in on the Mac: Xcode > Settings > Accounts > +. '
+           f'If not, read {item["worktree"]}/build/ship-to-phone.log.',
         6: 'The phone couldn’t be reached, or refused the install. Unlock it and check it’s on Wi-Fi.',
     }.get(code, f'“{item["label"]}” stopped with exit {code}. Read {item["worktree"]}/build/ship-to-phone.log. '
                 'Branches without the newest ship script also report phone and signing problems this way.')

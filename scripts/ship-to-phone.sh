@@ -45,8 +45,8 @@
 # Before building it checks that Xcode can sign and that the phone answers,
 # connecting through RoamRun when the phone is on another network. See
 # docs/phone-connection.md. Exit codes: 1 build failed, 2 bad option, 3 both slots
-# held, 4 regular app held, 5 signing (usually Xcode signed out), 6 phone
-# unreachable or it refused the install.
+# held or the slot was taken over during the build, 4 regular app held, 5 signing,
+# 6 phone unreachable or it refused the install.
 
 set -euo pipefail
 
@@ -59,6 +59,8 @@ ROAMRUN_DEVICE="${ORCA_ROAMRUN_DEVICE:-iPhone}"
 PROFILES_DIR="${ORCA_PROFILES_DIR:-$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles}"
 # This Mac's T3 Code environment, for thread links (t3_environment_read shows it).
 T3_ENVIRONMENT_ID="${ORCA_T3_ENVIRONMENT_ID:-a42a529c-33c0-4e18-bacb-574b2bbe4c42}"
+
+run_id="$$-$(date +%s)"
 
 mode=ship
 configuration=Debug
@@ -310,13 +312,49 @@ claim_slot() {
 }
 
 write_slot() {
-    cat > "$(slot_file "$1")" <<EOF
+    cat > "$SLOTS_DIR/.new-$run_id" <<EOF
 branch=$branch
 worktree=$root
 commit=$commit
 label=$label
 built_epoch=$(date +%s)
+run=$run_id
 EOF
+    mv "$SLOTS_DIR/.new-$run_id" "$(slot_file "$1")"
+}
+
+# Marks slot $1 as being built by this run, so an earlier run of the same branch
+# that fails meanwhile doesn't give it back.
+stamp_run() {
+    grep -v '^run=' "$(slot_file "$1")" > "$SLOTS_DIR/.new-$run_id"
+    echo "run=$run_id" >> "$SLOTS_DIR/.new-$run_id"
+    mv "$SLOTS_DIR/.new-$run_id" "$(slot_file "$1")"
+}
+
+# True if this branch could build into a slot now without taking one over.
+slot_available() {
+    local n
+    if find_slot_for_this_checkout >/dev/null; then return 0; fi
+    for n in $(seq 1 "$SLOT_COUNT"); do
+        if [[ ! -f "$(slot_file "$n")" ]] || slot_is_stale "$n" || slot_pr_is_done "$n"; then return 0; fi
+    done
+    return 1
+}
+
+refuse_full() {
+    echo "All $SLOT_COUNT test slots are in use, so nothing was built. Not overwriting another branch's build:" >&2
+    print_status >&2
+    echo "Report this to the user and let them decide. Don't take a slot unasked. If they say to," >&2
+    echo "run again with --takeover N (the other branch's next build will pick a new slot)." >&2
+    exit 3
+}
+
+# Stops a build from going over the slot's new holder.
+require_slot() {
+    if [[ "$mode" != ship || "$(find_slot_for_this_checkout)" == "$slot" ]]; then return 0; fi
+    echo "This branch lost Orca $slot while it was building, so it wasn't installed. Slots now:" >&2
+    print_status >&2
+    exit 3
 }
 
 # Puts slot $1 back as it was before this build, unless it has been claimed since
@@ -334,20 +372,20 @@ restore_slot() {
     cp "$old" "$(slot_file "$n")"
 }
 
-# Runs on exit until the app is installed: a slot shouldn't be held for a build
-# that never reached the phone.
+# Runs on exit until the install succeeds: a slot shouldn't be held for a build
+# that didn't reach the phone.
 give_back_slot() {
     local code=$?
     # A lock that stays stuck ends the subshell, not this function. The lock is
     # removed by hand because bash 3.2 ignores traps set inside an EXIT trap.
     (
         with_lock
-        if [[ "$(find_slot_for_this_checkout)" == "$slot" ]]; then
+        if [[ "$(find_slot_for_this_checkout)" == "$slot" && "$(slot_field "$slot" run)" == "$run_id" ]]; then
             rm -f "$(slot_file "$slot")"
             restore_slot "$slot"
             if [[ -n "$previous_slot" ]]; then restore_slot "$previous_slot"; fi
             if [[ "$previous_slot" != "$slot" ]]; then
-                echo "Nothing was installed, so this branch gave back Orca $slot." >&2
+                echo "This build didn't go through, so this branch gave back Orca $slot." >&2
             fi
         fi
         rmdir "$SLOTS_DIR/.lock"
@@ -379,10 +417,25 @@ has_profile() {
     return 1
 }
 
-refuse_signing() {
-    echo "Xcode can't sign $bundle_id. This isn't a problem with the code or the phone." >&2
+refuse_signed_out() {
+    echo "Xcode can't sign $bundle_id because it is signed out. This isn't a problem with the code or the phone." >&2
     echo "Ask the user to sign in on the Mac: Xcode > Settings > Accounts > +. Then build again." >&2
     exit 5
+}
+
+# Asks Xcode to build for destination $1, with any more options after it.
+build_app() {
+    local destination="$1"; shift
+    xcodebuild \
+        -project OrcaBrowser.xcodeproj \
+        -scheme OrcaBrowser \
+        -configuration "$configuration" \
+        -destination "$destination" \
+        -derivedDataPath "$derived" \
+        -skipPackagePluginValidation \
+        -allowProvisioningUpdates "$@" \
+        ${settings[@]+"${settings[@]}"} \
+        build >"$log" 2>&1
 }
 
 # Asks $device for its details, which also opens an idle Wi-Fi link. devicectl
@@ -407,9 +460,15 @@ roamrun_has_device() {
 
 # Makes sure $device answers, bridging it with RoamRun if it isn't on this network.
 reach_phone() {
+    local stuck
     if phone_answers; then return 0; fi
     roamrun_has_device || return 1
     echo "The phone isn't answering directly. Connecting through RoamRun (up to 2 minutes)..." >&2
+    # A bridge that failed waits up to 10 minutes between tries. Starting it again
+    # tries now. Leave one the RoamRun app runs: "up" takes that over by itself.
+    stuck="$("$ROAMRUN" status "$ROAMRUN_DEVICE" --json 2>/dev/null \
+        | jq -r '.[0] | select(.state == "error" and ((.owner // "") | startswith("roamrun CLI"))) | .state' 2>/dev/null || true)"
+    if [[ -n "$stuck" ]]; then "$ROAMRUN" down "$ROAMRUN_DEVICE" >/dev/null 2>&1 || true; fi
     # Both exit 0 when the phone is bridged or on this Wi-Fi.
     "$ROAMRUN" up "$ROAMRUN_DEVICE" -d >/dev/null 2>&1 || true
     "$ROAMRUN" status "$ROAMRUN_DEVICE" --wait 45 --json >/dev/null 2>&1 || true
@@ -418,7 +477,7 @@ reach_phone() {
 
 refuse_unreachable() {
     local problem=""
-    echo "Can't reach the $device_type, so nothing was installed." >&2
+    echo "Can't reach the $device_type." >&2
     if roamrun_has_device; then
         problem="$("$ROAMRUN" doctor "$ROAMRUN_DEVICE" --json 2>/dev/null \
             | jq -r '[.checks[] | select(.result == "fail")][0] | select(. != null) | "RoamRun says: \(.message). \(.fix // "")"' 2>/dev/null || true)"
@@ -437,12 +496,7 @@ case "$mode" in
     queuecheck)
         # Readiness probe for the queue: do not reserve or replace a slot.
         with_lock
-        if find_slot_for_this_checkout >/dev/null; then exit 0; fi
-        for n in $(seq 1 "$SLOT_COUNT"); do
-            if [[ ! -f "$(slot_file "$n")" ]] || slot_is_stale "$n" || slot_pr_is_done "$n"; then
-                exit 0
-            fi
-        done
+        if slot_available; then exit 0; fi
         exit 3
         ;;
     status)
@@ -468,6 +522,14 @@ case "$mode" in
         ;;
 esac
 
+# A full house needs the user's decision, so say so before involving the phone.
+# Both are checked again, with the lock held, when the slot or the app is claimed.
+if [[ "$mode" == ship ]]; then
+    if [[ -z "$takeover" ]] && ! slot_available; then refuse_full; fi
+elif main_held_by_other; then
+    refuse_main_held
+fi
+
 # Find the device and make sure it answers before spending a minute on a build.
 if [[ $build_only -eq 0 ]]; then
     if [[ -z "$device" ]]; then
@@ -490,7 +552,7 @@ if [[ $build_only -eq 0 ]]; then
             exit 6
         elif [[ "$(grep -c . <<<"$device")" -gt 1 ]]; then
             echo "More than one $device_type is paired. Pass --device." >&2
-            exit 6
+            exit 2
         fi
     fi
     reach_phone || refuse_unreachable
@@ -558,12 +620,9 @@ else
         write_slot "$takeover"
         slot="$takeover"
     elif ! slot="$(claim_slot)"; then
-        echo "All $SLOT_COUNT test slots are in use, so nothing was built. Not overwriting another branch's build:" >&2
-        print_status >&2
-        echo "Report this to the user and let them decide. Don't take a slot unasked. If they say to," >&2
-        echo "run again with --takeover N (the other branch's next build will pick a new slot)." >&2
-        exit 3
+        refuse_full
     fi
+    stamp_run "$slot"
     slot_name="dev $slot"
     bundle_id="$BASE_ID.dev$slot"
     settings+=("PRODUCT_BUNDLE_IDENTIFIER=$bundle_id" "INFOPLIST_KEY_CFBundleDisplayName=Orca $slot" "ASSETCATALOG_COMPILER_APPICON_NAME=AppIconDev$slot")
@@ -575,25 +634,30 @@ else
     trap give_back_slot EXIT
 fi
 
-if xcode_signed_out && ! has_profile "$bundle_id"; then refuse_signing; fi
+if xcode_signed_out && ! has_profile "$bundle_id"; then refuse_signed_out; fi
 
 derived="$root/build"
 log="$derived/ship-to-phone.log"
 mkdir -p "$derived"
 echo "Building $branch @ $commit as $slot_name ($configuration)..."
-if ! xcodebuild \
-        -project OrcaBrowser.xcodeproj \
-        -scheme OrcaBrowser \
-        -configuration "$configuration" \
-        -destination 'generic/platform=iOS' \
-        -derivedDataPath "$derived" \
-        -skipPackagePluginValidation \
-        -allowProvisioningUpdates \
-        ${settings[@]+"${settings[@]}"} \
-        build >"$log" 2>&1; then
+built=1
+build_app 'generic/platform=iOS' || built=0
+if [[ $built -eq 0 && -n "$device" ]] && grep -q "team has no devices" "$log"; then
+    # Apple forgot the phone (seen after signing in again). Building for the phone
+    # itself lets Xcode register it with the team.
+    echo "Apple has no device registered for this team. Building once more to register this one..." >&2
+    built=1
+    build_app "id=$device" -allowProvisioningDeviceRegistration || built=0
+fi
+if [[ $built -eq 0 ]]; then
     grep -E "error:|BUILD FAILED" "$log" | head -20 >&2 || true
     echo "Build failed. Full log: $log" >&2
-    if grep -qE "error: (No Account|No profiles for|Your session has expired)" "$log"; then refuse_signing; fi
+    if grep -qE "error: (No Account|Your session has expired)" "$log"; then refuse_signed_out; fi
+    if grep -qE "error: (No profiles for|No signing certificate|Communication with Apple failed)" "$log"; then
+        if xcode_signed_out; then refuse_signed_out; fi
+        echo "Xcode is signed in but couldn't get what it needs to sign. This isn't a problem with the code; the errors above say what's missing." >&2
+        exit 5
+    fi
     exit 1
 fi
 
@@ -605,9 +669,11 @@ else
     echo "Installing on the phone..."
     # The link can drop while the build runs, or in the middle of the install.
     reach_phone || refuse_unreachable
+    require_slot
     if ! install_app; then
         echo "The install failed. Checking the connection and trying once more..." >&2
         reach_phone || refuse_unreachable
+        require_slot
         install_app || {
             tail -15 "$log" >&2
             echo "The build is fine, but the install failed twice. Is the phone unlocked? Log: $log" >&2
@@ -630,5 +696,9 @@ fi
 # Remember what's in the slot, so --status and other branches can see it.
 if [[ "$mode" == ship ]]; then
     with_lock
-    write_slot "$slot"
+    if [[ "$(find_slot_for_this_checkout)" == "$slot" ]]; then
+        write_slot "$slot"
+    else
+        echo "Another branch took Orca $slot during the install, so its next build replaces this one." >&2
+    fi
 fi

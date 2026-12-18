@@ -22,6 +22,10 @@ while [[ $# -gt 0 ]]; do
     esac
     shift
 done
+if [[ -f "$FAKE/two-phones" && "$what" == list ]]; then
+    one='{"hardwareProperties":{"udid":"A","deviceType":"iPhone","reality":"physical"},"connectionProperties":{"tunnelState":"unavailable","pairingState":"paired"}}'
+    echo "{\\"result\\":{\\"devices\\":[$one,${one/\\"A\\"/\\"B\\"}]}}" > "$out"; exit
+fi
 state=unavailable; [[ -f "$FAKE/reachable" ]] && state=connected
 hardware='{"udid":"PHONE","deviceType":"iPhone","reality":"physical"}'
 connection="{\\"tunnelState\\":\\"$state\\",\\"pairingState\\":\\"paired\\"}"
@@ -32,10 +36,14 @@ case "$what" in
         # $FAKE/install-failures holds how many installs still have to fail.
         left="$(cat "$FAKE/install-failures" 2>/dev/null || echo 0)"
         if [[ "$left" -gt 0 ]]; then echo $((left - 1)) > "$FAKE/install-failures"; echo "CoreDeviceError error 4000"; exit 1; fi ;;
+    launch) [[ ! -f "$FAKE/locked" ]] ;;
 esac
 ''',
     'xcodebuild': '''#!/bin/bash
-echo "xcodebuild" >> "$FAKE/calls"
+echo "xcodebuild $*" >> "$FAKE/calls"
+# $FAKE/during-build is run as a script, to change things while a build is going.
+if [[ -f "$FAKE/during-build" ]]; then mv "$FAKE/during-build" "$FAKE/now"; /bin/bash "$FAKE/now" || exit 1; fi
+[[ "$*" == *-allowProvisioningDeviceRegistration* ]] && rm -f "$FAKE/build-error"
 [[ -f "$FAKE/drop-during-build" ]] && rm -f "$FAKE/reachable"
 if [[ -f "$FAKE/build-error" ]]; then cat "$FAKE/build-error"; exit 65; fi
 ''',
@@ -52,7 +60,9 @@ exit 1
 echo "roamrun $*" >> "$FAKE/calls"
 case "$1" in
     devices) echo '[{"name":"iPhone","udid":"PHONE"}]' ;;
-    up) if [[ -f "$FAKE/bridge-works" ]]; then touch "$FAKE/reachable"; else exit 1; fi ;;
+    status) if [[ -f "$FAKE/bridge-stuck" ]]; then echo "[{\\"state\\":\\"error\\",\\"owner\\":\\"$(cat "$FAKE/bridge-stuck")\\"}]"; exit 1; fi ;;
+    down) rm -f "$FAKE/bridge-stuck" ;;
+    up) if [[ -f "$FAKE/bridge-works" && ! -f "$FAKE/bridge-stuck" ]]; then touch "$FAKE/reachable"; else exit 1; fi ;;
     doctor) echo '{"checks":[{"result":"ok","message":"Fine","fix":null},{"result":"fail","message":"Phone is asleep","fix":"Unlock it"}]}'; exit 1 ;;
 esac
 ''',
@@ -207,7 +217,98 @@ class ShipTests(unittest.TestCase):
         self.assertIn('branch=feature', (self.slots / '1').read_text())
         self.assertFalse((self.slots / '2').exists())
 
+    def test_slot_taken_over_during_the_build_is_left_to_its_new_holder(self):
+        other = self.other_branch(2)
+        for build_fails in (False, True):
+            (self.slots / '1').unlink(missing_ok=True)
+            self.set('during-build', f'cp "{self.slots}/2" "{self.slots}/1"; exit {int(build_fails)}')
+            result = self.ship()
+            self.assertEqual(result.returncode, 1 if build_fails else 3, result.stderr)
+            self.assertEqual((self.slots / '1').read_text(), other)
+        self.assertEqual(self.calls('device install'), 0)
+
+    def test_failed_build_leaves_the_slot_to_a_newer_run_of_the_branch(self):
+        self.set('during-build', f'sed -i "" "s/^run=.*/run=newer/" "{self.slots}/1"; exit 1')
+        self.assertEqual(self.ship().returncode, 1)
+        self.assertIn('run=newer', (self.slots / '1').read_text())
+
+    def test_failed_takeover_does_not_restore_over_a_newer_claim(self):
+        # Moving to slot 1 frees slot 2, which a third branch claims during the build.
+        newer = self.other_branch(2)
+        (self.slots / '2').rename(self.fake / 'newer')
+        other = self.other_branch(1)
+        self.hold(2)
+        self.set('during-build', f'cp "{self.fake}/newer" "{self.slots}/2"; exit 1')
+        self.assertEqual(self.ship('--takeover', '1', '--changed', 'A change').returncode, 1)
+        self.assertEqual((self.slots / '1').read_text(), other)
+        self.assertEqual((self.slots / '2').read_text(), newer)
+
+    def test_locked_phone_still_counts_as_installed(self):
+        self.set('locked')
+        result = self.ship()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("couldn't launch", result.stdout)
+        self.assertTrue((self.slots / '1').exists())
+
+    def test_stuck_bridge_is_restarted_only_when_the_command_line_runs_it(self):
+        self.set('bridge-works')
+        for owner, code, downs in (('RoamRun app', 6, 0), ('roamrun CLI, pid 1', 0, 1)):
+            (self.fake / 'reachable').unlink(missing_ok=True)
+            self.set('bridge-stuck', owner)
+            self.assertEqual(self.ship().returncode, code)
+            self.assertEqual(self.calls('roamrun down'), downs)
+
+    def test_another_device_is_not_bridged_as_the_phone(self):
+        (self.fake / 'reachable').unlink()
+        self.set('bridge-works')
+        tool = self.fake / 'bin/xcrun'
+        tool.write_text(tool.read_text().replace('"udid":"PHONE"', '"udid":"PAD"').replace('"iPhone"', '"iPad"'))
+        self.assertEqual(self.ship('--ipad', '--changed', 'A change').returncode, 6)
+        self.assertEqual(self.calls('roamrun up'), 0)
+
+    def test_device_name_is_bridged_and_used_by_its_identifier(self):
+        (self.fake / 'reachable').unlink()
+        self.set('bridge-works')
+        result = self.ship('--device', 'My phone', '--changed', 'A change')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls('device install app --device PHONE'), 1)
+
+    def test_two_phones_need_a_choice(self):
+        self.set('two-phones')
+        self.assertEqual(self.ship().returncode, 2)
+
+    def test_unregistered_phone_is_registered_with_one_more_build(self):
+        errors = ('x: error: Communication with Apple failed: Your team has no devices from which to generate a '
+                  "provisioning profile.\nx: error: No profiles for 'x' were found\n")
+        self.set('build-error', errors)
+        result = self.ship()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.calls('xcodebuild'), self.calls('-destination id=PHONE')), (2, 1))
+
+    def test_signed_in_signing_failure_does_not_ask_for_a_sign_in(self):
+        for error in ("No profiles for 'x' were found", 'No signing certificate "iOS Development" found',
+                      'Communication with Apple failed: The Internet connection appears to be offline.'):
+            self.set('build-error', f'x: error: {error}\n')
+            result = self.ship()
+            self.assertEqual(result.returncode, 5)
+            self.assertIn(error, result.stderr)
+            self.assertNotIn('Settings > Accounts', result.stderr)
+
+    def test_as_main_holds_the_regular_app_and_others_are_refused(self):
+        self.assertEqual(self.ship('--as-main', '--changed', 'A change').returncode, 0)
+        self.assertIn('branch=feature', (self.slots / 'main-holder').read_text())
+        self.other_branch(1)
+        held = (self.slots / '1').rename(self.slots / 'main-holder').read_text()
+        (self.fake / 'reachable').unlink()  # the hold is reported before the phone
+        for mode in ('--as-main', '--main'):
+            if mode == '--main':
+                subprocess.run(['git', 'checkout', '-qb', 'main'], cwd=self.root, check=True)
+            self.assertEqual(self.ship(mode, '--changed', 'A change').returncode, 4)
+        self.assertEqual((self.slots / 'main-holder').read_text(), held)
+        self.assertEqual(self.calls('xcodebuild'), 1)
+
     def test_full_slots_are_left_alone(self):
+        (self.fake / 'reachable').unlink()  # full slots are reported before the phone
         held = [self.other_branch(1), self.other_branch(2)]
         self.assertEqual(self.ship().returncode, 3)
         self.assertEqual([(self.slots / n).read_text() for n in '12'], held)

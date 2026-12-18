@@ -52,7 +52,8 @@ Rules:
   Report each holder, its label and age, and let the user decide. Never take a
   slot unasked; if told to, use `--takeover N`.
 - The script connects to the phone by itself, on the same Wi-Fi or a different
-  one. Exit 5 means Xcode can't sign and exit 6 means the phone can't be reached:
+  one. That can take minutes: run it in the background or with a 10-minute timeout.
+  Exit 5 means Xcode can't sign and exit 6 means the phone can't be reached:
   follow `docs/phone-connection.md`, then say what's needed and stop.
 - Builds go to the iPhone. Add `--ipad` only when the thread is about the iPad or the user asks.
 - `--status` shows who holds each slot and the regular app.

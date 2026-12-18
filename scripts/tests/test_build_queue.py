@@ -69,7 +69,7 @@ exit "${SHIP_CODE:-0}"
 
     def test_pause_says_what_stopped_the_build(self):
         self.checkout('first')
-        for code, expected in (('5', 'Sign in'), ('6', 'phone'), ('1', 'ship-to-phone.log')):
+        for code, expected in (('5', 'sign in on the Mac'), ('6', 'phone'), ('1', 'ship-to-phone.log')):
             with patch.dict('os.environ', {'SHIP_CODE': code}):
                 self.queue.next()
             data = self.queue.read()
