@@ -2,12 +2,8 @@ import Foundation
 import Testing
 @testable import OrcaBrowser
 
-/// `isForeign` compares against the device's preferred languages, so these
-/// say what the answer should be for whatever the test device reads.
 struct TranslationTests {
-    private func reads(_ code: String) -> Bool {
-        Locale.preferredLanguages.contains { Locale(identifier: $0).language.languageCode?.identifier == code }
-    }
+    private let englishThenHebrew = ["en-US", "he-US"]
 
     private let french = """
     La ville de Paris est la capitale de la France. Elle est connue pour ses musées, \
@@ -19,17 +15,39 @@ struct TranslationTests {
     landmarks and its theatre, and draws millions of visitors every year.
     """
 
+    private let hebrew = """
+    העיר ירושלים היא בירת ישראל. היא ידועה במוזיאונים, באתרים ההיסטוריים ובשווקים שלה, \
+    ומושכת אליה מיליוני מבקרים מכל העולם בכל שנה.
+    """
+
+    private func isForeign(_ declared: String, _ text: String, languages: [String]? = nil) -> Bool {
+        Translation.isForeign(declared: declared, text: text, preferredLanguages: languages ?? englishThenHebrew)
+    }
+
     @Test func longTextIsJudgedByWhatItSays() {
-        #expect(Translation.isForeign(declared: "", text: french) == !reads("fr"))
-        #expect(Translation.isForeign(declared: "", text: english) == !reads("en"))
+        #expect(isForeign("", french))
+        #expect(!isForeign("", english))
+    }
+
+    @Test func onlyTheFirstLanguageCountsAsRead() {
+        #expect(isForeign("cs", hebrew))
+        #expect(isForeign("he", "שלום"))
+        #expect(!isForeign("cs", hebrew, languages: ["he-IL", "en-US"]))
+        #expect(isForeign("", english, languages: ["he-IL", "en-US"]))
     }
 
     @Test func textOutweighsAWrongDeclaration() {
-        #expect(Translation.isForeign(declared: "en", text: french) == !reads("fr"))
+        #expect(isForeign("en", french))
+        #expect(!isForeign("fr", english))
     }
 
     @Test func shortPagesFallBackToTheDeclaredLanguage() {
-        #expect(Translation.isForeign(declared: "fr", text: "Bonjour") == !reads("fr"))
-        #expect(Translation.isForeign(declared: "", text: "Bonjour") == false)
+        #expect(isForeign("fr", "Bonjour"))
+        #expect(!isForeign("en", "Hello"))
+        #expect(!isForeign("", "Bonjour"))
+    }
+
+    @Test func noKnownLanguageMeansNotForeign() {
+        #expect(!isForeign("fr", french, languages: []))
     }
 }
