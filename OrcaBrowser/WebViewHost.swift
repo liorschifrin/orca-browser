@@ -17,8 +17,10 @@ struct WebViewHost: UIViewRepresentable {
     var keepsVisible = false
     var onPreviewLink: ((URL) -> Void)?
     var onVisible: (() -> Void)?
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    /// A finger came down on the page. Nothing about the touch changes.
+    var onTouch: ((CGPoint) -> Void)?
+    /// The page on screen got a new size, as when a split is resized.
+    var onResize: (() -> Void)?
 
     func makeUIView(context: Context) -> WebViewContainer {
         WebViewContainer()
@@ -27,59 +29,13 @@ struct WebViewHost: UIViewRepresentable {
     func updateUIView(_ container: WebViewContainer, context: Context) {
         // The Tab owns the web view, and replaces it if the tab was unloaded
         // and brought back; show whichever one it has now.
-        context.coordinator.attach(to: webView)
         container.show(webView)
         // Hidden views take no touches and cost almost nothing to render.
         webView.isHidden = !(isActive || keepsVisible)
-        context.coordinator.onPreviewLink = isActive ? onPreviewLink : nil
+        container.onPreviewLink = isActive ? onPreviewLink : nil
+        container.onTouch = isActive ? onTouch : nil
+        container.onResize = isActive ? onResize : nil
         if isActive { onVisible?() }
-    }
-
-    static func dismantleUIView(_ container: WebViewContainer, coordinator: Coordinator) {
-        coordinator.detach()
-    }
-
-    final class Coordinator: NSObject, WKScriptMessageHandler {
-        var onPreviewLink: ((URL) -> Void)?
-        private weak var attached: WKWebView?
-
-        func attach(to view: WKWebView) {
-            guard view !== attached else { return }
-            detach()
-            // Use an isolated script world and a weak bridge so neither page
-            // scripts nor the web view own the browser's preview callback.
-            // Adding a name that's already registered throws (and crashes),
-            // so clear any handler a previous host left behind first.
-            let controller = view.configuration.userContentController
-            controller.removeScriptMessageHandler(forName: LinkPress.messageName, contentWorld: .defaultClient)
-            controller.add(
-                WeakHandler(self), contentWorld: .defaultClient, name: LinkPress.messageName
-            )
-            attached = view
-        }
-
-        func detach() {
-            attached?.configuration.userContentController
-                .removeScriptMessageHandler(forName: LinkPress.messageName, contentWorld: .defaultClient)
-            attached = nil
-        }
-
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.webView?.isHidden == false,
-                  let address = message.body as? String, let url = URL(string: address),
-                  let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-                  let onPreviewLink else { return }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onPreviewLink(url)
-        }
-
-        private final class WeakHandler: NSObject, WKScriptMessageHandler {
-            weak var target: Coordinator?
-            init(_ target: Coordinator) { self.target = target }
-            func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-                target?.userContentController(userContentController, didReceive: message)
-            }
-        }
     }
 }
 
@@ -93,10 +49,29 @@ struct WebViewHost: UIViewRepresentable {
 /// taking it back.
 class WebViewContainer: UIView {
     private weak var given: WKWebView?
+    var onPreviewLink: ((URL) -> Void)?
+    var onTouch: ((CGPoint) -> Void)? {
+        didSet {
+            guard onTouch != nil, touchObserver == nil else { return }
+            let observer = OutsideTouchCloser.Observer { [weak self] point in self?.onTouch?(point) }
+            addGestureRecognizer(observer)
+            touchObserver = observer
+        }
+    }
+    var onResize: (() -> Void)?
+    private var touchObserver: UIGestureRecognizer?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         clipsToBounds = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(pageSizeReleased), name: VideoFullscreen.pageSizeReleased, object: nil
+        )
+    }
+
+    @objc private func pageSizeReleased() {
+        setNeedsLayout()
+        webView?.safeAreaInsetsDidChange()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -121,7 +96,13 @@ class WebViewContainer: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        webView?.frame = bounds
+        guard let webView, webView.frame != bounds else { return }
+        // Sideways for a fullscreen video: the page keeps its size. Not a page
+        // with no size yet, such as a new tab's, which would stay blank.
+        if VideoFullscreen.holdsPageSize(in: window), !webView.frame.isEmpty { return }
+        let isResize = webView.frame.size != bounds.size && !webView.frame.isEmpty
+        webView.frame = bounds
+        if isResize { onResize?() }
     }
 
     /// Puts back a web view that another container borrowed from this one.
@@ -152,8 +133,16 @@ final class PageWebView: WKWebView {
         }
     }
 
+    /// The insets from before a video went fullscreen, which the page keeps
+    /// while the app is sideways (`VideoFullscreen.holdsPageSize`).
+    private var uprightSafeArea: UIEdgeInsets?
+
     override var safeAreaInsets: UIEdgeInsets {
-        ignoresSafeArea ? .zero : super.safeAreaInsets
+        if ignoresSafeArea { return .zero }
+        if VideoFullscreen.holdsPageSize(in: window), let uprightSafeArea { return uprightSafeArea }
+        let insets = super.safeAreaInsets
+        uprightSafeArea = insets
+        return insets
     }
 }
 
@@ -241,11 +230,51 @@ enum LinkPress {
             }
             return null;
         };
+        // X opens a post from a tap anywhere on it, but the post itself isn't
+        // a link. A quoted post is a role="link" card whose data-href is its
+        // address; otherwise the post's address is the first status link
+        // (the timestamp) in its article that isn't inside a quoted card.
+        const isX = /(^|\\.)(x|twitter)\\.com$/.test(location.hostname);
+        const statusPath = /^\\/[^/]+\\/status\\/\\d+\\/?$/;
+        const quoteCard = '[role="link"][data-href]';
+        const controls = 'button, [role="button"], input, textarea, select, label, video, [contenteditable=""], [contenteditable="true"]';
+        const postFor = event => {
+            if (!isX) return null;
+            for (const node of event.composedPath()) {
+                if (!(node instanceof Element)) continue;
+                if (node.matches(controls)) return null;
+                if (node.matches(quoteCard)) {
+                    let url = null;
+                    try { url = new URL(node.getAttribute('data-href'), location.href); } catch {}
+                    if (url && /^https?:$/.test(url.protocol) && statusPath.test(url.pathname)) {
+                        return { area: node, href: url.href };
+                    }
+                }
+                if (node.tagName !== 'ARTICLE') continue;
+                for (const link of node.querySelectorAll('a[href]')) {
+                    if (link.closest(`article, ${quoteCard}`) !== node) continue;
+                    if (statusPath.test(link.pathname)) return { area: node, href: link.href };
+                }
+                // A quoted post's text can sit in an article of its own inside
+                // the card; keep walking up to the card.
+            }
+            return null;
+        };
+        const targetFor = event => {
+            const link = linkFor(event);
+            return link ? { area: link, href: link.href } : postFor(event);
+        };
+        const clearSelectionIn = area => {
+            const selection = window.getSelection();
+            if (area && selection && (area.contains(selection.anchorNode) ||
+                area.contains(selection.focusNode))) selection.removeAllRanges();
+        };
         const cancel = () => {
             clearTimeout(timer);
             timer = null;
             start = null;
             activeLink = null;
+            document.documentElement?.classList.remove('orca-link-held');
         };
         const installStyle = () => {
             const style = document.createElement('style');
@@ -255,6 +284,11 @@ enum LinkPress {
                 -webkit-user-select: none !important;
                 user-select: none !important;
                 -webkit-tap-highlight-color: transparent !important;
+            }
+            html.orca-link-held, html.orca-link-held * {
+                -webkit-touch-callout: none !important;
+                -webkit-user-select: none !important;
+                user-select: none !important;
             }`;
             (document.head || document.documentElement).appendChild(style);
         };
@@ -265,18 +299,20 @@ enum LinkPress {
             cancel();
             opened = false;
             if (event.touches.length !== 1) return;
-            activeLink = linkFor(event);
-            if (!activeLink) return;
+            const target = targetFor(event);
+            if (!target) return;
+            activeLink = target.area;
             const touch = event.touches[0];
             start = { x: touch.clientX, y: touch.clientY };
-            const address = activeLink.href;
+            const address = target.href;
             timer = setTimeout(() => {
                 timer = null;
                 if (!activeLink?.isConnected) return;
                 opened = true;
-                const selection = window.getSelection();
-                if (selection && (activeLink.contains(selection.anchorNode) ||
-                    activeLink.contains(selection.focusNode))) selection.removeAllRanges();
+                // Text under a held post isn't a link, so keep WebKit's own
+                // long-press text selection from starting behind the peek.
+                document.documentElement.classList.add('orca-link-held');
+                clearSelectionIn(activeLink);
                 suppressClickUntil = Date.now() + 1500;
                 window.webkit.messageHandlers.orcaLinkPreview.postMessage(address);
             }, 250);
@@ -291,23 +327,28 @@ enum LinkPress {
             if (opened) {
                 event.preventDefault();
                 suppressClickUntil = Date.now() + 750;
+                clearSelectionIn(activeLink);
             }
             cancel();
             opened = false;
         }, { capture: true, passive: false });
         document.addEventListener('touchcancel', () => {
+            if (opened) clearSelectionIn(activeLink);
             cancel();
             opened = false;
         }, { capture: true, passive: true });
+        document.addEventListener('selectstart', event => {
+            if (opened) event.preventDefault();
+        }, true);
         document.addEventListener('click', event => {
-            if (Date.now() < suppressClickUntil && linkFor(event)) {
+            if (Date.now() < suppressClickUntil && targetFor(event)) {
                 event.preventDefault();
                 event.stopImmediatePropagation();
             }
         }, true);
         for (const type of ['dragstart', 'contextmenu']) {
             document.addEventListener(type, event => {
-                if (linkFor(event)) event.preventDefault();
+                if (targetFor(event)) event.preventDefault();
             }, true);
         }
         window.addEventListener('pagehide', cancel);
@@ -318,11 +359,14 @@ enum LinkPress {
 /// One list controls the live peek and its tab card. Adding an action here
 /// automatically gives it space in both places.
 enum PeekAction {
-    case newTab, backgroundTab, copyLink, addToPlay
+    case newTab, split, backgroundTab, copyLink, addToPlay
 
-    /// The actions that apply to the page being peeked.
-    static func available(for url: URL) -> [PeekAction] {
-        var actions: [PeekAction] = [.newTab, .backgroundTab, .copyLink]
+    /// The actions that apply to the page being peeked. A peek that isn't over
+    /// a tab (in History) has nothing to split the screen with.
+    static func available(for url: URL, allowsSplit: Bool = true) -> [PeekAction] {
+        var actions: [PeekAction] = allowsSplit
+            ? [.newTab, .split, .backgroundTab, .copyLink]
+            : [.newTab, .backgroundTab, .copyLink]
         if Tab.isYouTube(url) { actions.append(.addToPlay) }
         return actions
     }
@@ -330,6 +374,7 @@ enum PeekAction {
     var title: String {
         switch self {
         case .newTab: "Open a New Tab"
+        case .split: "Open in Split"
         case .backgroundTab: "Open in Background Tab"
         case .copyLink: "Copy Link"
         case .addToPlay: "Add Video to Play"
@@ -339,6 +384,7 @@ enum PeekAction {
     var icon: String {
         switch self {
         case .newTab: "plus.square"
+        case .split: "rectangle.split.1x2"
         case .backgroundTab: "plus.square.on.square"
         case .copyLink: "doc.on.doc"
         case .addToPlay: "text.badge.plus"
@@ -373,6 +419,7 @@ struct PeekLayout {
 /// Shared structure for the live peek and its exact tab-card representation.
 struct PeekPanel<Page: View>: View {
     let address: URL
+    let tab: Tab
     let layout: PeekLayout
     let page: Page
     let onOpen: () -> Void
@@ -382,6 +429,23 @@ struct PeekPanel<Page: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
+                if tab.canGoBack || tab.canGoForward {
+                    Button(action: tab.goBack) {
+                        Image(systemName: "chevron.backward")
+                            .frame(width: 44, height: PeekLayout.headerHeight)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Back in preview")
+                    .disabled(!tab.canGoBack)
+                    if tab.canGoForward {
+                        Button { tab.webView?.goForward() } label: {
+                            Image(systemName: "chevron.forward")
+                                .frame(width: 44, height: PeekLayout.headerHeight)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Forward in preview")
+                    }
+                }
                 Button(action: onOpen) {
                     HStack(spacing: 8) {
                         Text(address.host() ?? address.absoluteString)
@@ -448,17 +512,23 @@ struct LinkPreview: View {
     let animateEntrance: Bool
     let onPresented: () -> Void
     let onOpenNewTab: () -> Void
+    /// Nil where the screen can't be split.
+    let onOpenSplit: (() -> Void)?
     let onOpenBackground: () -> Void
+    let onOpenLink: (URL, _ inBackground: Bool) -> Void
     let onOpen: (URL) -> Void
     let onDismiss: () -> Void
     @State private var isVisible: Bool
     @State private var isClosing = false
+    @State private var linkMenu = HoldMenu()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
     init(url: URL, previewTab: Tab, bottomInset: CGFloat, animateEntrance: Bool,
          onPresented: @escaping () -> Void, onOpenNewTab: @escaping () -> Void,
-         onOpenBackground: @escaping () -> Void, onOpen: @escaping (URL) -> Void,
+         onOpenSplit: (() -> Void)? = nil,
+         onOpenBackground: @escaping () -> Void,
+         onOpenLink: @escaping (URL, Bool) -> Void, onOpen: @escaping (URL) -> Void,
          onDismiss: @escaping () -> Void) {
         self.url = url
         self.previewTab = previewTab
@@ -466,7 +536,9 @@ struct LinkPreview: View {
         self.animateEntrance = animateEntrance
         self.onPresented = onPresented
         self.onOpenNewTab = onOpenNewTab
+        self.onOpenSplit = onOpenSplit
         self.onOpenBackground = onOpenBackground
+        self.onOpenLink = onOpenLink
         self.onOpen = onOpen
         self.onDismiss = onDismiss
         _isVisible = State(initialValue: !animateEntrance)
@@ -474,7 +546,7 @@ struct LinkPreview: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let layout = PeekLayout(size: geometry.size, bottomInset: bottomInset, actions: PeekAction.available(for: currentURL))
+            let layout = PeekLayout(size: geometry.size, bottomInset: bottomInset, actions: PeekAction.available(for: currentURL, allowsSplit: onOpenSplit != nil))
             ZStack {
                 Color.black.opacity(isVisible ? 0.35 : 0)
                     .ignoresSafeArea()
@@ -488,10 +560,10 @@ struct LinkPreview: View {
                     .accessibilityLabel("Dismiss preview")
 
                 PeekPanel(
-                    address: currentURL, layout: layout,
+                    address: currentURL, tab: previewTab, layout: layout,
                     page: ZStack {
                         Color(uiColor: .systemBackground)
-                        PreviewPageHost(tab: previewTab, url: url)
+                        PreviewPageHost(tab: previewTab, url: url, onPreviewLink: showLinkMenu)
                         if previewTab.isRestoring, let image = previewTab.snapshot {
                             Image(uiImage: image)
                                 .resizable()
@@ -521,6 +593,8 @@ struct LinkPreview: View {
                 .position(layout.panelCenter)
                 .scaleEffect(reduceMotion || isVisible ? 1 : 0.92)
                 .opacity(isVisible ? 1 : 0)
+
+                HoldMenuOverlay(menu: linkMenu)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -539,10 +613,20 @@ struct LinkPreview: View {
         // Its page may have been closed to free memory while away.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { previewTab.reloadAfterCrashIfVisible() }
+            else { linkMenu.dismiss() }
         }
     }
 
     private var currentURL: URL { previewTab.url ?? url }
+
+    private func showLinkMenu(_ link: URL, at point: CGPoint) {
+        let open = onOpenLink
+        linkMenu.open([
+            HoldMenuItem(title: "Open in New Tab", icon: PeekAction.newTab.icon) { open(link, false) },
+            HoldMenuItem(title: "Open in Background", icon: PeekAction.backgroundTab.icon) { open(link, true) },
+            HoldMenuItem(title: PeekAction.copyLink.title, icon: PeekAction.copyLink.icon) { ClipboardCache.shared.copy(link) }
+        ], from: CGRect(origin: point, size: .zero).insetBy(dx: 0, dy: -12))
+    }
 
     private func close(_ completion: @escaping () -> Void) {
         guard !isClosing else { return }
@@ -554,18 +638,18 @@ struct LinkPreview: View {
         }
     }
 
-    private func promote(inBackground: Bool) {
+    private func promote(_ open: @escaping () -> Void) {
         close {
             if previewTab.isBlank { previewTab.load(url) }
-            if inBackground { onOpenBackground() }
-            else { onOpenNewTab() }
+            open()
         }
     }
 
     private func handleAction(_ action: PeekAction) {
         switch action {
-        case .newTab: promote(inBackground: false)
-        case .backgroundTab: promote(inBackground: true)
+        case .newTab: promote(onOpenNewTab)
+        case .split: promote(onOpenSplit ?? onOpenNewTab)
+        case .backgroundTab: promote(onOpenBackground)
         case .copyLink:
             ClipboardCache.shared.copy(currentURL)
             close(onDismiss)
@@ -583,12 +667,17 @@ struct LinkPreview: View {
 private struct PreviewPageHost: UIViewRepresentable {
     let tab: Tab
     let url: URL
+    let onPreviewLink: (URL, CGPoint) -> Void
 
     func makeUIView(context: Context) -> PreviewViewport {
         PreviewViewport(tab: tab, url: url)
     }
 
     func updateUIView(_ uiView: PreviewViewport, context: Context) {
+        uiView.onPreviewLink = { [weak uiView] link in
+            guard let point = uiView?.pressPoint else { return }
+            onPreviewLink(link, point)
+        }
         uiView.attachWebView()
     }
 
@@ -596,11 +685,13 @@ private struct PreviewPageHost: UIViewRepresentable {
         private let tab: Tab
         private let url: URL
         private var hasStarted = false
+        private(set) var pressPoint: CGPoint?
 
         init(tab: Tab, url: URL) {
             self.tab = tab
             self.url = url
             super.init(frame: .zero)
+            onTouch = { [weak self] point in self?.pressPoint = point }
             backgroundColor = .systemBackground
             attachWebView()
         }

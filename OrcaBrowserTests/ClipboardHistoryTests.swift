@@ -166,14 +166,23 @@ struct ClipboardRecordingRulesTests {
 
 struct SearchClipboardBehaviorTests {
     @Test func emptyOrUntouchedSearchNavigates() {
-        #expect(SearchOverlay.shouldNavigateClipboard(text: "", hasEditedText: false))
-        #expect(SearchOverlay.shouldNavigateClipboard(text: "", hasEditedText: true))
-        #expect(SearchOverlay.shouldNavigateClipboard(text: "https://example.com", hasEditedText: false))
+        #expect(SearchOverlay.shouldNavigateClipboard(text: "", hasEditedText: false, hasSite: false))
+        #expect(SearchOverlay.shouldNavigateClipboard(text: "", hasEditedText: true, hasSite: false))
+        #expect(SearchOverlay.shouldNavigateClipboard(text: "https://example.com", hasEditedText: false, hasSite: false))
     }
 
     @Test func editedSearchKeepsTypingInsteadOfNavigating() {
-        #expect(!SearchOverlay.shouldNavigateClipboard(text: "my query ", hasEditedText: true))
-        #expect(!SearchOverlay.shouldNavigateClipboard(text: "https://example.com", hasEditedText: true))
+        #expect(!SearchOverlay.shouldNavigateClipboard(text: "my query ", hasEditedText: true, hasSite: false))
+        #expect(!SearchOverlay.shouldNavigateClipboard(text: "https://example.com", hasEditedText: true, hasSite: false))
+    }
+
+    @Test func siteChipAloneTakesTheTextInsteadOfNavigating() {
+        #expect(!SearchOverlay.shouldNavigateClipboard(text: "", hasEditedText: true, hasSite: true))
+        #expect(!SearchOverlay.shouldNavigateClipboard(text: "", hasEditedText: false, hasSite: true))
+    }
+
+    @Test func untouchedSiteSearchNavigates() {
+        #expect(SearchOverlay.shouldNavigateClipboard(text: "lofi", hasEditedText: false, hasSite: true))
     }
 }
 

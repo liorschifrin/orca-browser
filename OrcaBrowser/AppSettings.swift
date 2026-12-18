@@ -47,6 +47,7 @@ final class AppSettings {
     private static let hideShortsKey = "hideShorts"
     private static let opensShortsAsVideosKey = "opensShortsAsVideos"
     private static let showsPlaybackBarKey = "showsPlaybackBar"
+    private static let showsSiteVideoBarKey = "showsSiteVideoBar"
     private static let playTagsKey = "playTags"
     private static let hasFetchedPlayTagsKey = "hasFetchedPlayTags"
     private static let hidesOpenAppKey = "hidesOpenApp"
@@ -63,6 +64,7 @@ final class AppSettings {
     private static let googleInEnglishKey = "googleInEnglish"
     private static let rejectConsentKey = "rejectConsent"
     private static let blockRedditPromptKey = "blockRedditPrompt"
+    private static let keepsXInBrowserKey = "keepsXInBrowser"
     private static let voiceSearchProviderKey = "voiceSearchProvider"
     private static let textDictationProviderKey = "textDictationProvider"
     private static let allowsPageDialogsKey = "allowsPageDialogs"
@@ -150,9 +152,19 @@ final class AppSettings {
     }
 
     /// Shows the playback controls above the bottom bar on YouTube watch
-    /// pages. On by default.
+    /// pages and pages with a YouTube player in them. On by default.
     var showsPlaybackBar: Bool {
         didSet { defaults.set(showsPlaybackBar, forKey: Self.showsPlaybackBarKey) }
+    }
+
+    /// Shows the playback controls for videos on sites other than YouTube.
+    /// On by default.
+    var showsSiteVideoBar: Bool {
+        didSet { defaults.set(showsSiteVideoBar, forKey: Self.showsSiteVideoBarKey) }
+    }
+
+    func showsBar(for state: PlaybackControl.State) -> Bool {
+        state.isAvailable && (state.isSite ? showsSiteVideoBar : showsPlaybackBar)
     }
 
     /// Offers to skip a video's sponsored segment while it plays, from
@@ -252,6 +264,12 @@ final class AppSettings {
         didSet { defaults.set(blockRedditPrompt, forKey: Self.blockRedditPromptKey) }
     }
 
+    /// Keeps x.com in the browser: X can't send you to its app or Safari, and
+    /// its "full app experience" pop-up is closed. On by default.
+    var keepsXInBrowser: Bool {
+        didSet { defaults.set(keepsXInBrowser, forKey: Self.keepsXInBrowserKey) }
+    }
+
     /// Lets pages show alerts, confirmations and prompts. On by default; a
     /// site can also be switched off on its own (`PageDialogPermissions`).
     var allowsPageDialogs: Bool {
@@ -291,6 +309,7 @@ final class AppSettings {
         // anyone who already had it on.
         opensShortsAsVideos = defaults.object(forKey: Self.opensShortsAsVideosKey) as? Bool ?? hidesShorts
         showsPlaybackBar = defaults.object(forKey: Self.showsPlaybackBarKey) as? Bool ?? true
+        showsSiteVideoBar = defaults.object(forKey: Self.showsSiteVideoBarKey) as? Bool ?? true
         let playTags = defaults.stringArray(forKey: Self.playTagsKey) ?? []
         self.playTags = playTags
         hasFetchedPlayTags = defaults.bool(forKey: Self.hasFetchedPlayTagsKey) || !playTags.isEmpty
@@ -310,6 +329,7 @@ final class AppSettings {
         googleInEnglish = defaults.object(forKey: Self.googleInEnglishKey) as? Bool ?? true
         rejectConsent = defaults.object(forKey: Self.rejectConsentKey) as? Bool ?? true
         blockRedditPrompt = defaults.object(forKey: Self.blockRedditPromptKey) as? Bool ?? true
+        keepsXInBrowser = defaults.object(forKey: Self.keepsXInBrowserKey) as? Bool ?? true
         allowsPageDialogs = defaults.object(forKey: Self.allowsPageDialogsKey) as? Bool ?? true
         let voiceProvider = VoiceSearchProvider(
             rawValue: defaults.string(forKey: Self.voiceSearchProviderKey) ?? ""

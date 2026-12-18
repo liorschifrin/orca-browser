@@ -81,6 +81,7 @@ struct SearchOverlay: View {
             }
                 .animation(.snappy(duration: 0.2), value: isShowingClipboard)
                 .animation(.snappy(duration: 0.2), value: answer)
+                .animation(.snappy(duration: 0.2), value: showsSpeedTest)
                 .animation(.snappy(duration: 0.2), value: isShowingOtherSuggestions)
                 .animation(.snappy(duration: 0.2), value: settings.suggestionLook)
                 .padding(.horizontal, 16)
@@ -205,6 +206,10 @@ struct SearchOverlay: View {
         }
         if let answer {
             SmartAnswerCard(answer: answer, onReplace: replaceText)
+                .transition(.opacity.combined(with: .offset(y: 12)))
+        }
+        if showsSpeedTest {
+            SpeedTestCard { onSubmit(SearchSubmission(text: "", url: SpeedTest.url)) }
                 .transition(.opacity.combined(with: .offset(y: 12)))
         }
     }
@@ -503,18 +508,23 @@ struct SearchOverlay: View {
     }
 
     private var shouldNavigateClipboard: Bool {
-        Self.shouldNavigateClipboard(text: text, hasEditedText: hasEditedText)
+        Self.shouldNavigateClipboard(text: text, hasEditedText: hasEditedText, hasSite: activeProvider != nil)
     }
 
-    static func shouldNavigateClipboard(text: String, hasEditedText: Bool) -> Bool {
-        text.isEmpty || !hasEditedText
+    /// A site chip alone is a search waiting for its words, not an empty field.
+    static func shouldNavigateClipboard(text: String, hasEditedText: Bool, hasSite: Bool) -> Bool {
+        text.isEmpty ? !hasSite : !hasEditedText
     }
 
-    /// Opens clipboard text for an untouched entry, otherwise pastes it into the edited field.
+    /// Opens clipboard text for an empty or untouched entry, otherwise pastes it into the field.
     private func useClipboard() {
         isShowingClipboard = false
         if shouldNavigateClipboard {
             onSubmit(SearchSubmission(text: clipboardText))
+        } else if text.isEmpty {
+            // Set rather than typed: a chip remembered from the last search
+            // starts out selected, and typing would replace it.
+            replaceText(with: ChipTextField.oneLine(clipboardText))
         } else {
             ClipboardHistory.typeIntoField(clipboardCache.text)
         }
@@ -710,6 +720,11 @@ struct SearchOverlay: View {
             : nil
     }
 
+    /// "speed test", "wifi check" and the like offer the speed test page.
+    private var showsSpeedTest: Bool {
+        answer == nil && activeProvider == nil && SpeedTest.matches(text)
+    }
+
     /// Swaps what's typed for an answer, with the cursor after it.
     private func replaceText(with newText: String) {
         text = newText
@@ -727,6 +742,45 @@ struct SearchOverlay: View {
     private func dismiss() {
         isFocused = false
         onDismiss()
+    }
+}
+
+/// Offered above the field for "speed test" and the like: opens the speed
+/// test page, which starts measuring right away.
+private struct SpeedTestCard: View {
+    let action: () -> Void
+    private let network = NetworkStatus.shared
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: "speedometer")
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Test Connection Speed")
+                        .font(.headline)
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right")
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 4)
+            .contentShape(.rect(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
+        .background(.regularMaterial, in: .rect(cornerRadius: 16))
+        .accessibilityHint("Opens the Cloudflare speed test")
+    }
+
+    private var detail: String {
+        let site = "speed.cloudflare.com"
+        if network.state == .offline { return "Offline · \(site)" }
+        guard let name = network.connection.name else { return site }
+        return "On \(name) · \(site)"
     }
 }
 

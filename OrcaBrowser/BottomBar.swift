@@ -16,14 +16,19 @@ struct BottomBar: View {
     /// Called when the site settings caret in the address bar is tapped.
     let onSiteMenu: () -> Void
     let onShowTabs: () -> Void
+    /// What holding the tabs button offers.
+    let tabsMenu: () -> [HoldMenuItem]
     /// Called when the build stamp is pressed and held.
     let onShowBuildNotes: () -> Void
+    /// Called when the badge for a Wi-Fi network that wants a sign-in is tapped.
+    let onNetworkSignIn: () -> Void
     /// Called with the selected destination address for a finished voice search.
     let onVoiceSearch: (URL) -> Void
 
     @State private var plusButtonFrame = CGRect.zero
     @State private var backButtonFrame = CGRect.zero
     @State private var showHistory = false
+    @State private var isHoldingTabs = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,10 +36,13 @@ struct BottomBar: View {
 
             VStack(spacing: 2) {
                 HStack(spacing: 12) {
-                    TabSwitcherButton(count: tabCount, action: onShowTabs)
+                    TabSwitcherButton(count: tabCount, isHolding: $isHoldingTabs, menu: tabsMenu, action: onShowTabs)
+
+                    NetworkBadge(maxWidth: networkBadgeRoom, onSignIn: onNetworkSignIn)
 
                     #if DEBUG
-                    if AppSettings.shared.showDebugStats {
+                    // The network badge takes this spot while it shows.
+                    if AppSettings.shared.showDebugStats, NetworkStatus.shared.state == .online {
                         DebugStatsAnchor()
                     }
                     #endif
@@ -71,8 +79,8 @@ struct BottomBar: View {
         // No `.contentShape(.rect)` here: it would limit touches to the bar's
         // own rectangle, and the history list floats above it.
         .coordinateSpace(name: "browserToolbar")
-        // Off while the history list is open, so the swipe can't compete with
-        // (or cancel) the touches that pick an entry from it.
+        // Off while a held button's list is open, so the swipe can't compete
+        // with (or cancel) the touches that pick an entry from it.
         .simultaneousGesture(
             DragGesture(minimumDistance: 20, coordinateSpace: .named("browserToolbar"))
                 .onEnded { value in
@@ -84,8 +92,16 @@ struct BottomBar: View {
                           -value.translation.height > abs(value.translation.width) else { return }
                     onShowTabs()
                 },
-            including: showHistory ? .subviews : .all
+            including: showHistory || isHoldingTabs ? .subviews : .all
         )
+    }
+
+    /// Room between the tabs button and the + button, so the badge never
+    /// reaches under +, which owns touches in its capsule.
+    private var networkBadgeRoom: CGFloat? {
+        guard plusButtonFrame != .zero else { return nil }
+        // The row's side padding, the tabs button, and the row's spacing.
+        return max(0, plusButtonFrame.minX - 20 - 44 - 12 - 8)
     }
 
     /// Follows the debug settings switch. Release builds have no switch, so a
@@ -107,12 +123,19 @@ struct BottomBar: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Edit Address")
 
-            Text(tab.displayName)
-                .allowsHitTesting(false)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-                // Keeps the name clear of the buttons on either side.
-                .padding(.horizontal, 72)
+            // On plain-http pages, "Not Secure" goes first; where it would
+            // squeeze the name, only its icon stays.
+            ViewThatFits(in: .horizontal) {
+                siteName(warning: tab.isNotSecure ? "Not Secure" : nil)
+                    .fixedSize()
+                // Long names are cut short here.
+                siteName(warning: tab.isNotSecure ? "" : nil)
+            }
+            .allowsHitTesting(false)
+            .font(.caption.weight(.medium))
+            .accessibilityElement(children: .combine)
+            // Keeps the name clear of the buttons on either side.
+            .padding(.horizontal, 72)
 
             HStack(spacing: 0) {
                 if let url = tab.url {
@@ -132,6 +155,20 @@ struct BottomBar: View {
         .padding(.horizontal, 6)
         .frame(height: 24)
         .background(.thinMaterial, in: .capsule)
+    }
+
+    /// The site name, after a warning icon and `warning` when there is one.
+    private func siteName(warning: String?) -> some View {
+        HStack(spacing: 4) {
+            if let warning {
+                Text("\(Image(systemName: "exclamationmark.triangle.fill")) \(warning)")
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .accessibilityLabel("Not Secure")
+            }
+            Text(tab.displayName)
+        }
+        .lineLimit(1)
     }
 
     private var siteSettingsButton: some View {
@@ -157,6 +194,67 @@ struct BottomBar: View {
             .disabled(tab.isBlank)
             .accessibilityLabel(tab.isLoading ? "Stop" : "Reload")
         }
+    }
+}
+
+/// Says so while the internet can't be reached; hidden otherwise. On a
+/// Wi-Fi network that wants a sign-in, tapping it opens the sign-in page;
+/// with no internet, it checks again.
+private struct NetworkBadge: View {
+    /// With large text the words don't fit, and only the icon shows.
+    let maxWidth: CGFloat?
+    let onSignIn: () -> Void
+    private let network = NetworkStatus.shared
+
+    var body: some View {
+        Group {
+            switch network.state {
+            case .online:
+                EmptyView()
+            case .offline:
+                label("Offline", systemName: "wifi.slash")
+                    .accessibilityElement(children: .combine)
+            case .noInternet:
+                Button(action: network.recheck) {
+                    label("No Internet", systemName: "wifi.exclamationmark")
+                }
+                .accessibilityHint("Checks the connection again")
+            case .needsSignIn:
+                Button(action: onSignIn) {
+                    label("Sign In", systemName: "person.badge.key")
+                }
+                .accessibilityLabel("Sign in to Wi-Fi")
+            }
+        }
+        .buttonStyle(.plain)
+        .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .leading)))
+        .animation(.snappy(duration: 0.2), value: network.state)
+    }
+
+    private func label(_ text: String, systemName: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            capsule {
+                HStack(spacing: 4) {
+                    Image(systemName: systemName)
+                    Text(text)
+                }
+            }
+            capsule { Image(systemName: systemName) }
+        }
+        .frame(maxWidth: maxWidth, alignment: .leading)
+        .accessibilityLabel(text)
+    }
+
+    private func capsule(@ViewBuilder _ content: () -> some View) -> some View {
+        content()
+            .font(.caption2.weight(.semibold))
+            // Past this the icon outgrows the pill's fixed height.
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(.thinMaterial, in: .capsule)
+            .fixedSize()
     }
 }
 
@@ -238,25 +336,86 @@ struct NewTabButton: View {
     }
 }
 
-/// Bottom-left button: a rounded square showing how many tabs are open.
+/// Bottom-left button: a rounded square showing how many tabs are open. Tap it
+/// for the tab switcher, hold it for a menu.
 struct TabSwitcherButton: View {
     let count: Int
+    /// True while the finger that opened the menu is still down. The bar turns
+    /// its own swipe off meanwhile.
+    @Binding var isHolding: Bool
+    let menu: () -> [HoldMenuItem]
     let action: () -> Void
 
+    @State private var isPressed = false
+    @State private var holdTask: Task<Void, Never>?
+    @State private var frame = CGRect.zero
+
     var body: some View {
-        Button {
+        Text("\(count)")
+            .font(.subheadline.weight(.bold))
+            .monospacedDigit()
+            .contentTransition(.numericText())
+            .frame(width: 44, height: 44)
+            .background(.thinMaterial, in: .rect(cornerRadius: 14, style: .continuous))
+            .scaleEffect(isPressed ? 0.94 : 1)
+            .animation(.spring(duration: 0.2), value: isPressed)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame = $0 }
+            // Raw touches, like the back button's: a SwiftUI button takes a
+            // hold for a slow tap.
+            .overlay {
+                TouchSurface(onBegan: touchBegan, onMoved: touchMoved, onEnded: touchEnded, onCancelled: endTouch)
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Tabs, \(count) open")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, action)
+            .accessibilityActions {
+                ForEach(Array(menu().enumerated()), id: \.offset) { _, item in
+                    Button(item.title, action: item.action)
+                }
+            }
+    }
+
+    private func touchBegan(_ point: CGPoint) {
+        isPressed = true
+        holdTask?.cancel()
+        holdTask = Task {
+            try? await Task.sleep(for: .seconds(HoldMenu.holdDuration))
+            guard !Task.isCancelled else { return }
+            let items = menu()
+            guard !items.isEmpty else { return }
+            isHolding = true
+            HoldMenu.shared.open(items, from: frame)
+        }
+    }
+
+    private func touchMoved(_ point: CGPoint) {
+        if isHolding {
+            HoldMenu.shared.moved(to: onScreen(point))
+        } else if isPressed, !CGRect(x: 0, y: 0, width: 44, height: 44).insetBy(dx: -10, dy: -10).contains(point) {
+            // Off the button: a swipe up the bar, or a change of mind.
+            endTouch()
+        }
+    }
+
+    private func touchEnded(_ point: CGPoint) {
+        if isHolding {
+            HoldMenu.shared.released(at: onScreen(point))
+        } else if isPressed {
             UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.5)
             action()
-        } label: {
-            Text("\(count)")
-                .font(.subheadline.weight(.bold))
-                .monospacedDigit()
-                .contentTransition(.numericText())
-                .frame(width: 44, height: 44)
-                .background(.thinMaterial, in: .rect(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(PressableButtonStyle())
-        .accessibilityLabel("Tabs, \(count) open")
+        endTouch()
+    }
+
+    private func endTouch() {
+        holdTask?.cancel()
+        isPressed = false
+        isHolding = false
+    }
+
+    private func onScreen(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: frame.minX + point.x, y: frame.minY + point.y)
     }
 }
 
