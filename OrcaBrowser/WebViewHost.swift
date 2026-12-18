@@ -651,7 +651,7 @@ struct LinkPreview: View {
         case .split: promote(onOpenSplit ?? onOpenNewTab)
         case .backgroundTab: promote(onOpenBackground)
         case .copyLink:
-            ClipboardCache.shared.copy(currentURL)
+            ClipboardCache.shared.copy(currentURL, fromPrivateTab: previewTab.isIncognito)
             close(onDismiss)
         case .addToPlay:
             // The peek closes first; the tag picker opens over the page.
