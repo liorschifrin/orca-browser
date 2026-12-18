@@ -47,6 +47,7 @@ final class AppSettings {
     private static let hideShortsKey = "hideShorts"
     private static let opensShortsAsVideosKey = "opensShortsAsVideos"
     private static let showsPlaybackBarKey = "showsPlaybackBar"
+    private static let showsSiteVideoBarKey = "showsSiteVideoBar"
     private static let playTagsKey = "playTags"
     private static let hasFetchedPlayTagsKey = "hasFetchedPlayTags"
     private static let hidesOpenAppKey = "hidesOpenApp"
@@ -151,9 +152,19 @@ final class AppSettings {
     }
 
     /// Shows the playback controls above the bottom bar on YouTube watch
-    /// pages. On by default.
+    /// pages and pages with a YouTube player in them. On by default.
     var showsPlaybackBar: Bool {
         didSet { defaults.set(showsPlaybackBar, forKey: Self.showsPlaybackBarKey) }
+    }
+
+    /// Shows the playback controls for videos on sites other than YouTube.
+    /// On by default.
+    var showsSiteVideoBar: Bool {
+        didSet { defaults.set(showsSiteVideoBar, forKey: Self.showsSiteVideoBarKey) }
+    }
+
+    func showsBar(for state: PlaybackControl.State) -> Bool {
+        state.isAvailable && (state.isSite ? showsSiteVideoBar : showsPlaybackBar)
     }
 
     /// Offers to skip a video's sponsored segment while it plays, from
@@ -298,6 +309,7 @@ final class AppSettings {
         // anyone who already had it on.
         opensShortsAsVideos = defaults.object(forKey: Self.opensShortsAsVideosKey) as? Bool ?? hidesShorts
         showsPlaybackBar = defaults.object(forKey: Self.showsPlaybackBarKey) as? Bool ?? true
+        showsSiteVideoBar = defaults.object(forKey: Self.showsSiteVideoBarKey) as? Bool ?? true
         let playTags = defaults.stringArray(forKey: Self.playTagsKey) ?? []
         self.playTags = playTags
         hasFetchedPlayTags = defaults.bool(forKey: Self.hasFetchedPlayTagsKey) || !playTags.isEmpty

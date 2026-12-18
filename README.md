@@ -18,12 +18,16 @@ A fast, gesture-driven web browser for iPhone, built with SwiftUI and WebKit. In
 
 ### Site specific features
 - **YouTube**
-  - Playback controls above the bottom bar on watch pages: back/forward 10 seconds, play/pause, speed (0.25×–4×), quality, captions, picture in picture and fullscreen.
+  - Playback controls above the bottom bar on watch pages, and on any site with a YouTube video in it: back/forward 10 seconds, play/pause, speed (0.25×–16×), quality, captions, picture in picture and fullscreen.
+  - A scrubber above them that shows YouTube's preview pictures as you drag, loaded ahead of time so they're instant.
   - A top bar with the time (`1:23 / 12:34`) and a chapters list.
   - Picture in picture and background play work, even without YouTube premium.
   - Options to hide Shorts and to open them in the normal player.
 - **Reddit** – blocks the "open in app" pop-up that prevents mobile site usage
 - **X** – links and buttons never jump to the X app, and the app pop-up is dismissed (Keep X in Orca in Settings). Public posts and the replies X makes available can be read without signing in; X may limit the remaining replies.
+- **X and Reddit** – the playback controls below, plus a scrubber, sound and repeat. In their feeds they appear as soon as a video starts by itself, and follow whichever one is playing.
+- **SoundCloud** – play/pause, back/forward 10 seconds, speed and a scrubber above the bottom bar while you listen.
+- **Other sites with video** – play/pause, back/forward 10 seconds, speed, picture in picture and fullscreen above the bottom bar, once a video plays with sound or you tap it. A captions button appears when the video has subtitles (many of X's do). Switching tabs or leaving the app pauses the video, unless it's in picture in picture.
 
 
 ## Building
