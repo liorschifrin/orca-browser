@@ -43,6 +43,8 @@ struct SearchOverlay: View {
     /// Where the field's cursor goes next (once).
     @State private var selectionRequest: FieldSelectionRequest?
     @State private var hasEditedText = false
+    /// Picking a site should not send the retained query to its suggestions endpoint.
+    @State private var waitingForProviderEdit = false
     @State private var isShowingClipboard = false
     /// A calculation, conversion or time answer for the typed text, if any.
     @State private var answer: SmartSearchAnswer.Answer?
@@ -355,7 +357,7 @@ struct SearchOverlay: View {
         SearchSuggestionRequest.make(
             text: text, provider: activeProvider, enabled: settings.searchSuggestions,
             isPresented: isPresented && scenePhase == .active,
-            isEditing: providerFilter == nil && isFocused && hasEditedText,
+            isEditing: providerFilter == nil && !waitingForProviderEdit && isFocused && hasEditedText,
             isIncognito: isIncognito || isInIncognitoWindow,
             inEnglish: settings.googleInEnglish
         )
@@ -382,6 +384,7 @@ struct SearchOverlay: View {
         suppressActivation = false
         shouldMatchShortcut = false
         hasEditedText = false
+        waitingForProviderEdit = false
         isShowingOtherSuggestions = false
         activeProvider = settings.searchProviders.first { $0.id == initialProviderID && $0.isEnabled }
         typedShortcut = nil
@@ -638,6 +641,7 @@ struct SearchOverlay: View {
             typedShortcut = nil
             suppressActivation = false
             hasEditedText = true
+            waitingForProviderEdit = true
         }
         providerFilter = nil
         isFocused = true
@@ -683,6 +687,7 @@ struct SearchOverlay: View {
             selectionRequest: selectionRequest,
             onDeleteChip: { query in dissolveProvider(keeping: query) },
             onReplaceChip: { newText, caret in
+                waitingForProviderEdit = false
                 // Typed over a selection that included the chip: start over without it.
                 activeProvider = nil
                 typedShortcut = nil
@@ -694,6 +699,7 @@ struct SearchOverlay: View {
             onTapChip: { dissolveProvider(keeping: text) },
             onEdit: {
                 guard providerFilter == nil else { return }
+                waitingForProviderEdit = false
                 if text.isEmpty { suppressActivation = false }
                 shouldMatchShortcut = true
             },
@@ -717,7 +723,12 @@ struct SearchOverlay: View {
         // Always laid out so the field's width doesn't change when it appears.
         let showsClear = providerFilter.map { !$0.isEmpty } ?? (!text.isEmpty || activeProvider != nil)
         return Button {
-            if providerFilter != nil { providerFilter = ""; return }
+            if providerFilter != nil {
+                selection.field?.unmarkText()
+                providerFilter = ""
+                selectionRequest = .caret(0)
+                return
+            }
             // Everything goes, the chip included.
             text = ""
             activeProvider = nil
@@ -790,6 +801,7 @@ struct SearchOverlay: View {
             finishPicking()
             return
         }
+        onAppend()
         if selection.canPickProvider(for: text) {
             isShowingClipboard = false
             isShowingOtherSuggestions = false
@@ -798,7 +810,6 @@ struct SearchOverlay: View {
             isFocused = true
             return
         }
-        onAppend()
         // Preserve the entry itself; normalize only its trailing whitespace.
         while text.last?.isWhitespace == true { text.removeLast() }
         if !text.isEmpty { text.append(" ") }
