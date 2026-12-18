@@ -10,6 +10,8 @@ struct YouTubeScriptsTests {
         ("BackgroundPlayback", BackgroundPlayback.source),
         ("PlaybackControl", PlaybackControl.source),
         ("YouTubeHeader", YouTubeHeader.source),
+        ("SiteVideoControl", SiteVideoControl.source),
+        ("SiteVideoControl, SoundCloud", SiteVideoControl.detachedAudioSource),
     ])
     func scriptsAreValidJavaScript(name: String, source: String) {
         let context = JSContext()!
@@ -27,6 +29,7 @@ struct YouTubeScriptsTests {
         context.exceptionHandler = { _, error in problems.append(error?.toString() ?? "unknown") }
         context.evaluateScript("""
         var window = this;
+        var top = this;
         var location = { hostname: 'm.youtube.com', pathname: '/watch', search: '\(search)' };
         var navigator = { language: 'en-US' };
         var URLSearchParams = function (text) {
@@ -119,6 +122,61 @@ struct YouTubeScriptsTests {
         """)
         context.evaluateScript(PlaybackControl.source)
         #expect(context.evaluateScript("window.__orcaChapters().length")?.toInt32() == 0)
+    }
+
+    /// An embedded player that hasn't played yet, in a frame `width` points wide.
+    private func embedContext(width: Int = 360) -> (JSContext, errors: () -> [String]) {
+        let (context, errors) = makeContext(search: "")
+        context.evaluateScript("""
+        var top = {};
+        var innerWidth = \(width), innerHeight = 200;
+        var reports = [], ranges = [], handlers = {}, starts = 0;
+        window.webkit = { messageHandlers: { orcaPlayback: { postMessage: s => reports.push(s) } } };
+        window.addEventListener = document.addEventListener = (type, handler) => { handlers[type] = handler; };
+        var IntersectionObserver = function () { this.observe = () => {}; };
+        location.hostname = 'www.youtube-nocookie.com';
+        location.pathname = '/embed/abc';
+        var video = { currentTime: 0, duration: NaN, paused: true, playbackRate: 1, currentSrc: '', addEventListener() {},
+                      play() { this.paused = false; }, pause() { this.paused = true; } };
+        document.querySelector = s => s.includes('video') ? video : null;
+        document.getElementById = () => ({
+          playVideo() { starts += 1; video.currentSrc = 'blob:1'; video.paused = false; },
+          setPlaybackQualityRange(low, high) { ranges.push(high); }, setPlaybackQuality() {},
+        });
+        """)
+        context.evaluateScript(PlaybackControl.source)
+        return (context, errors)
+    }
+
+    @Test func embeddedPlayerStartsAndReports() {
+        let (context, errors) = embedContext()
+        // Nothing is loaded yet, so there's nowhere to skip to, and YouTube's player has to start it.
+        context.evaluateScript("__orcaPlayback.seek(10); __orcaPlayback.togglePlay()")
+        #expect(context.evaluateScript("video.currentTime")?.toInt32() == 0)
+        #expect(context.evaluateScript("starts")?.toInt32() == 1)
+        let report = context.evaluateScript("reports[reports.length - 1]")!.toObject()!
+        #expect(PlaybackControl.State(message: report)?.isPaused == false)
+        #expect(PlaybackControl.Embed(message: report) != nil)
+        context.evaluateScript("__orcaPlayback.togglePlay()")
+        #expect(context.evaluateScript("video.paused")?.toBool() == true)
+        context.evaluateScript("handlers.pagehide()")
+        #expect(context.evaluateScript("reports[reports.length - 1].available")?.toBool() == false)
+        #expect(errors().isEmpty, "\(errors())")
+    }
+
+    @Test func tinyEmbeddedPlayersAreLeftAlone() {
+        let (context, _) = embedContext(width: 1)
+        #expect(context.evaluateScript("reports.some(r => r.available)")?.toBool() != true)
+    }
+
+    @Test func autoQualityDropsAtVeryFastSpeeds() {
+        let (context, errors) = embedContext()
+        context.evaluateScript("__orcaPlayback.setRate(4); __orcaPlayback.setRate(8); __orcaPlayback.setRate(16); __orcaPlayback.setRate(1)")
+        #expect(context.evaluateScript("ranges.join()")?.toString() == "medium,highres")
+        // A quality you picked stays.
+        context.evaluateScript("ranges = []; __orcaPlayback.setQuality('hd720'); __orcaPlayback.setRate(16)")
+        #expect(context.evaluateScript("ranges.join()")?.toString() == "hd720")
+        #expect(errors().isEmpty, "\(errors())")
     }
 }
 
