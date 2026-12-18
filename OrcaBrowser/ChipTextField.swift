@@ -28,8 +28,9 @@ struct ChipTextField: UIViewRepresentable {
         weak var field: UITextView?
 
         func canPickProvider(for query: String) -> Bool {
-            guard query.hasSuffix(" ") else { return false }
             guard let field, field.markedTextRange == nil else { return false }
+            if query.isEmpty { return field.textStorage.length == 0 }
+            guard query.hasSuffix(" ") else { return false }
             return field.selectedRange == NSRange(location: field.textStorage.length, length: 0)
         }
     }

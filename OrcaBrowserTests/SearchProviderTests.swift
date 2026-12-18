@@ -18,6 +18,16 @@ final class SearchProviderTests: XCTestCase {
     }
 
     @MainActor
+    func testEmptyFieldOpensPickerButChipAloneDoesNot() {
+        let field = UITextView()
+        let selection = ChipTextField.Selection()
+        selection.field = field
+        XCTAssertTrue(selection.canPickProvider(for: ""))
+        field.text = ChipTextField.chipCharacter
+        XCTAssertFalse(selection.canPickProvider(for: ""))
+    }
+
+    @MainActor
     func testPickerRequiresCollapsedCaretAtEnd() {
         let field = UITextView()
         field.text = "🌊 search "

@@ -645,15 +645,18 @@ struct SearchOverlay: View {
     }
 
     private var appendButton: some View {
-        Button(action: appendToSearch) {
+        let isEmpty = text.isEmpty && activeProvider == nil
+        return Button(action: appendToSearch) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(providerFilter == nil ? "Add to search" : "Cancel provider selection")
-        .accessibilityHint(providerFilter == nil ? "Moves to the end and adds a space. Tap again to choose a search provider." : "Restores the query")
+        .accessibilityLabel(providerFilter != nil ? "Cancel provider selection"
+            : isEmpty ? "Choose a search provider" : "Add to search")
+        .accessibilityHint(providerFilter != nil ? "Restores the query"
+            : isEmpty ? "Type to filter providers" : "Moves to the end and adds a space. Tap again to choose a search provider.")
     }
 
     private var chipImage: UIImage? {
