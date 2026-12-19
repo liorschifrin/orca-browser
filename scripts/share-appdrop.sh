@@ -1,13 +1,15 @@
 #!/bin/bash
 # Packages this checkout as an .ipa to share with other people on appdrop.app.
 #
-#   scripts/share-appdrop.sh              build build/appdrop/OrcaBrowser.ipa; nothing leaves this Mac
+#   scripts/share-appdrop.sh              build build/appdrop/OrcaBrowser.ipa; nothing is uploaded
 #   scripts/share-appdrop.sh --upload     build, then publish it. Anyone with the link can install it,
-#                                         so ask the user first. The first upload makes the link; later
-#                                         ones update that same link, and installed copies with it.
+#                                         so ask the user first. The first upload makes a link; later
+#                                         ones update the newest link made from this Mac. People who
+#                                         installed it get the update when they reopen the link, or by
+#                                         itself while AppDrop's VPN is on.
 #
 # Other options:
-#   --new-link       with --upload: make a separate link instead of updating the existing one
+#   --new-link       with --upload: make a separate link instead of updating one
 #   --label "words"  name shown on the link, to tell builds apart (default: the branch name)
 #
 # The .ipa is an unsigned Release build: AppDrop re-signs it with each person's
@@ -21,6 +23,8 @@ set -euo pipefail
 # AppDrop is in alpha; read a newer version's changes before raising this.
 APPDROP_CLI="appdrop@0.14.1"
 BUNDLE_ID="com.liorschifrin.OrcaBrowser"
+ORIGIN="${APPDROP_ORIGIN:-https://appdrop.app}"
+ORIGIN="${ORIGIN%/}"
 
 upload=0
 new_link=0
@@ -29,17 +33,22 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --upload) upload=1 ;;
         --new-link) new_link=1 ;;
-        --label) label="${2:?--label needs a value}"; shift ;;
-        -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --label) label="${2:-}"; shift
+            # Without this, "--label --new-link" would update a link instead of making one.
+            if [[ -z "$label" || "$label" == -* ]]; then echo "--label needs a value." >&2; exit 2; fi ;;
+        -h|--help) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
 done
 
 cd "$(git rev-parse --show-toplevel)"
-commit="$(git rev-parse --short=7 HEAD)"
+head="$(git rev-parse HEAD)"
+commit="${head:0:7}"
+# Untracked files count even if git is set to hide them: Xcode builds any file in OrcaBrowser/.
+changes="$(git status --porcelain --untracked-files=all)"
 [[ -n "$label" ]] || label="$(git symbolic-ref --quiet --short HEAD || echo "$commit")"
-if [[ -n "$(git status --porcelain)" ]]; then
+if [[ -n "$changes" ]]; then
     if [[ $upload -eq 1 ]]; then
         echo "Commit your changes first, so the shared build matches a commit." >&2
         exit 1
@@ -52,6 +61,12 @@ ipa="$out/OrcaBrowser.ipa"
 log="$out/build.log"
 app="$out/DerivedData/Build/Products/Release-iphoneos/OrcaBrowser.app"
 mkdir -p "$out"
+# Two runs in one checkout would package each other's app.
+if ! mkdir "$out/.lock" 2>/dev/null; then
+    echo "Another share build is running here. If not, remove $out/.lock and try again." >&2
+    exit 1
+fi
+trap 'rmdir "$out/.lock" 2>/dev/null || true' EXIT
 rm -rf "$ipa" "$out/Payload" "$app"
 
 # AppDrop refuses an update that reuses a build number, so use the time.
@@ -72,6 +87,8 @@ fi
 # An .ipa is a zip with the app inside a Payload folder.
 mkdir "$out/Payload"
 ditto "$app" "$out/Payload/OrcaBrowser.app"
+# Debug symbols hold this Mac's folder paths, user name included.
+xcrun strip -S "$out/Payload/OrcaBrowser.app/OrcaBrowser"
 (cd "$out" && zip -qry -X "$ipa" Payload)
 rm -rf "$out/Payload"
 echo "Built $ipa ($(du -h "$ipa" | cut -f1 | tr -d ' '))" >&2
@@ -81,11 +98,22 @@ if [[ $upload -eq 0 ]]; then
     exit 0
 fi
 
-args=("$ipa" --label "$label")
+# The build takes a while, so make sure nothing changed under it.
+changes="$(git status --porcelain --untracked-files=all)"
+if [[ -n "$changes" || "$(git rev-parse HEAD)" != "$head" ]]; then
+    echo "The checkout changed during the build. Not uploaded; commit and run again." >&2
+    exit 1
+fi
+
+args=("$ipa" --label "$label" --origin "$ORIGIN")
 drops="${APPDROP_HOME:-$HOME/.appdrop}/drops.json"
 if [[ $new_link -eq 0 && -f "$drops" ]]; then
-    link="$(jq -r --arg id "$BUNDLE_ID" \
-        '[.[] | select(.bundleId == $id)] | sort_by(.savedAt) | last | .url // empty' "$drops")"
+    # Only a plain share link on this server: the CLI sends the link's private
+    # key to ORIGIN, and an update link would print that key here.
+    link="$(jq -r --arg id "$BUNDLE_ID" --arg base "$ORIGIN/d/" \
+        '[.[] | select(.bundleId == $id and ((.url // "") | startswith($base)
+                       and (ltrimstr($base) | test("^[a-z0-9]{10}$"))))]
+         | sort_by(.savedAt) | last | .url // empty' "$drops")"
     if [[ -n "$link" ]]; then
         echo "Updating $link" >&2
         args+=(--update "$link")

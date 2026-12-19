@@ -39,7 +39,7 @@ Note: the ad-blocking rules use AdGuard's SafariConverterLib, which is GPL-3.0 l
 
 ## Sharing a build
 
-`scripts/share-appdrop.sh` packages the current checkout as an unsigned Release `.ipa`. Add `--upload` to publish it on [AppDrop](https://docs.appdrop.app), which gives you a link other people can install from with their own Apple Account (iOS 27 required). Later uploads update the same link.
+`scripts/share-appdrop.sh` packages the current checkout as an unsigned Release `.ipa`. Add `--upload` to publish it on [AppDrop](https://docs.appdrop.app), which gives you a link other people can install from with their own Apple Account (iOS 27 required). Later uploads update the newest link made from the same Mac.
 
 ## Tests and CI
 
