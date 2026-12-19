@@ -37,6 +37,10 @@ Open `OrcaBrowser.xcodeproj` in Xcode and run the `OrcaBrowser` scheme. Xcode wi
 
 Note: the ad-blocking rules use AdGuard's SafariConverterLib, which is GPL-3.0 licensed.
 
+## Sharing a build
+
+`scripts/share-appdrop.sh` packages the current checkout as an unsigned Release `.ipa`. Add `--upload` to publish it on [AppDrop](https://docs.appdrop.app), which gives you a link other people can install from with their own Apple Account (iOS 27 required). Later uploads update the same link.
+
 ## Tests and CI
 
 The `Tests` GitHub Actions workflow runs `OrcaBrowserTests` on an iOS simulator for every pull request and push to `main`. It can also be started manually from the Actions tab. It uses the standard `xcode-27` runner with Xcode 27.2; no Apple signing certificates or repository secrets are required. New pushes cancel older runs for the same PR or branch. Failed runs retain the build log and Xcode result bundle for three days.
