@@ -520,6 +520,7 @@ struct SearchOverlay: View {
     private func useClipboard() {
         isShowingClipboard = false
         if shouldNavigateClipboard {
+            Tutorial.shared.did(.quickSearch)
             onSubmit(SearchSubmission(text: clipboardText))
         } else if text.isEmpty {
             // Set rather than typed: a chip remembered from the last search

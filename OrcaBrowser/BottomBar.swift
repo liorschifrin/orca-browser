@@ -140,7 +140,7 @@ struct BottomBar: View {
             HStack(spacing: 0) {
                 if let url = tab.url {
                     CopyURLButton(url: url)
-                    if tab.isYouTube {
+                    if tab.isYouTube, AppSettings.shared.showsAddToPlay {
                         AddToPlayButton(url: url, isPrivate: tab.isIncognito)
                     }
                 }

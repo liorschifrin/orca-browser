@@ -6,7 +6,10 @@ import Foundation
 /// settings page writes it.
 @Observable
 final class AppSettings {
-    static let shared = AppSettings()
+    static let shared = {
+        FirstRun.prepare(.standard)
+        return AppSettings()
+    }()
     @ObservationIgnored private let defaults: UserDefaults
     private static let voiceQueryOptionsKey = "voiceQueryOptions"
 
@@ -48,25 +51,26 @@ final class AppSettings {
     private static let opensShortsAsVideosKey = "opensShortsAsVideos"
     private static let showsPlaybackBarKey = "showsPlaybackBar"
     private static let showsSiteVideoBarKey = "showsSiteVideoBar"
+    static let showsAddToPlayKey = "showsAddToPlay"
     private static let playTagsKey = "playTags"
     private static let hasFetchedPlayTagsKey = "hasFetchedPlayTags"
     private static let hidesOpenAppKey = "hidesOpenApp"
     private static let showsSponsorSkipKey = "showsSponsorSkip"
     private static let showsHeaderToolsKey = "showsHeaderTools"
-    private static let slowsDownYouTubeKey = "slowsDownYouTube"
+    static let slowsDownYouTubeKey = "slowsDownYouTube"
     private static let speedBumpsKey = "speedBumps.v1"
-    private static let limitsReelsKey = "limitsReels"
+    static let limitsReelsKey = "limitsReels"
     private static let reelLimitKey = "reelLimit"
-    private static let instagramFollowingOnlyKey = "instagramFollowingOnly"
+    static let instagramFollowingOnlyKey = "instagramFollowingOnly"
     private static let blockAdsKey = "blockAds"
     private static let blockTrackersKey = "blockTrackers"
     private static let blockCookieBannersKey = "blockCookieBanners"
-    private static let googleInEnglishKey = "googleInEnglish"
+    static let googleInEnglishKey = "googleInEnglish"
     private static let rejectConsentKey = "rejectConsent"
     private static let blockRedditPromptKey = "blockRedditPrompt"
     private static let keepsXInBrowserKey = "keepsXInBrowser"
     private static let voiceSearchProviderKey = "voiceSearchProvider"
-    private static let textDictationProviderKey = "textDictationProvider"
+    static let textDictationProviderKey = "textDictationProvider"
     private static let allowsPageDialogsKey = "allowsPageDialogs"
     private static let showDebugStatsKey = "showDebugStats"
     private static let autoArchiveTabsKey = "autoArchiveTabs"
@@ -171,6 +175,12 @@ final class AppSettings {
     /// SponsorBlock's list. On by default.
     var showsSponsorSkip: Bool {
         didSet { defaults.set(showsSponsorSkip, forKey: Self.showsSponsorSkipKey) }
+    }
+
+    /// Offers to add YouTube videos to Play. Needs that app and two shortcuts
+    /// (`AddToPlay`), so it starts off on a new install (`FirstRun`).
+    var showsAddToPlay: Bool {
+        didSet { defaults.set(showsAddToPlay, forKey: Self.showsAddToPlayKey) }
     }
 
     /// The tags offered when adding a video to Play: the last list fetched
@@ -310,6 +320,7 @@ final class AppSettings {
         opensShortsAsVideos = defaults.object(forKey: Self.opensShortsAsVideosKey) as? Bool ?? hidesShorts
         showsPlaybackBar = defaults.object(forKey: Self.showsPlaybackBarKey) as? Bool ?? true
         showsSiteVideoBar = defaults.object(forKey: Self.showsSiteVideoBarKey) as? Bool ?? true
+        showsAddToPlay = defaults.object(forKey: Self.showsAddToPlayKey) as? Bool ?? true
         let playTags = defaults.stringArray(forKey: Self.playTagsKey) ?? []
         self.playTags = playTags
         hasFetchedPlayTags = defaults.bool(forKey: Self.hasFetchedPlayTagsKey) || !playTags.isEmpty

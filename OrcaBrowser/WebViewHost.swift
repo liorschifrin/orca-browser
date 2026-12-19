@@ -363,11 +363,13 @@ enum PeekAction {
 
     /// The actions that apply to the page being peeked. A peek that isn't over
     /// a tab (in History) has nothing to split the screen with.
-    static func available(for url: URL, allowsSplit: Bool = true) -> [PeekAction] {
+    static func available(
+        for url: URL, allowsSplit: Bool = true, allowsAddToPlay: Bool = AppSettings.shared.showsAddToPlay
+    ) -> [PeekAction] {
         var actions: [PeekAction] = allowsSplit
             ? [.newTab, .split, .backgroundTab, .copyLink]
             : [.newTab, .backgroundTab, .copyLink]
-        if Tab.isYouTube(url) { actions.append(.addToPlay) }
+        if allowsAddToPlay, Tab.isYouTube(url) { actions.append(.addToPlay) }
         return actions
     }
 
