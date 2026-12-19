@@ -18,6 +18,15 @@ struct TutorialTests {
         #expect(defaults.bool(forKey: FirstRun.needsSetupKey))
     }
 
+    @Test func hidingShortsDoesNotTurnOnOpeningThemLater() {
+        let defaults = makeDefaults()
+        FirstRun.prepare(defaults)
+        AppSettings(defaults: defaults).hideShorts = true
+        let relaunched = AppSettings(defaults: defaults)
+        #expect(relaunched.hideShorts)
+        #expect(!relaunched.opensShortsAsVideos)
+    }
+
     @Test func googleStaysInEnglishOnAnEnglishPhone() {
         let defaults = makeDefaults()
         FirstRun.prepare(defaults, languages: ["en-GB", "fr-FR"])

@@ -19,6 +19,8 @@ enum FirstRun {
         defaults.set(false, forKey: AppSettings.limitsReelsKey)
         defaults.set(false, forKey: AppSettings.instagramFollowingOnlyKey)
         defaults.set(false, forKey: AppSettings.showsAddToPlayKey)
+        // Left unset, it would follow Hide Shorts on the next launch.
+        defaults.set(false, forKey: AppSettings.opensShortsAsVideosKey)
         defaults.set(languages.first?.hasPrefix("en") ?? true, forKey: AppSettings.googleInEnglishKey)
     }
 }
@@ -102,6 +104,11 @@ final class Tutorial {
     func copyExample() {
         ClipboardCache.shared.copy(text: Self.example)
         hasCopiedExample = true
+        // For search that is already open. It's our own copy, so reading it
+        // doesn't ask, and the clipboard's count may only go up after this.
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { ClipboardCache.shared.refresh(userInitiated: true) }
+        }
     }
 
     #if DEBUG

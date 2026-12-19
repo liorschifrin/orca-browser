@@ -48,7 +48,7 @@ final class AppSettings {
     }
 
     private static let hideShortsKey = "hideShorts"
-    private static let opensShortsAsVideosKey = "opensShortsAsVideos"
+    static let opensShortsAsVideosKey = "opensShortsAsVideos"
     private static let showsPlaybackBarKey = "showsPlaybackBar"
     private static let showsSiteVideoBarKey = "showsSiteVideoBar"
     static let showsAddToPlayKey = "showsAddToPlay"

@@ -172,16 +172,15 @@ struct TutorialCard: View {
         // Tapping a tab moves on from the switcher, and a short card hides less of it.
         if place != .switcher {
             HStack(spacing: 8) {
-                if place == .page {
-                    switch step {
-                    case .quickSearch where !tutorial.hasCopiedExample:
-                        actionButton("Copy “\(Tutorial.example)”") {
-                            withAnimation(.snappy(duration: 0.2)) { tutorial.copyExample() }
-                        }
-                    case .voice where microphone == .undetermined:
-                        actionButton("Allow microphone", action: allowMicrophone)
-                    default: EmptyView()
+                switch step {
+                // In search too: skipping the step before can leave it open.
+                case .quickSearch where !tutorial.hasCopiedExample:
+                    actionButton("Copy “\(Tutorial.example)”") {
+                        withAnimation(.snappy(duration: 0.2)) { tutorial.copyExample() }
                     }
+                case .voice where microphone == .undetermined:
+                    actionButton("Allow microphone", action: allowMicrophone)
+                default: EmptyView()
                 }
                 Spacer(minLength: 0)
                 quietButton("End") { tutorial.end() }
@@ -218,10 +217,12 @@ struct TutorialCard: View {
                 ? "Type anything, or a web address, then tap Go."
                 : "Tap + and look something up."
         case .quickSearch:
-            if place == .search { return "What you copied is just above the keyboard. Tap it to search." }
-            return tutorial.hasCopiedExample
-                ? "Copied. Now tap +, then tap what you copied."
-                : "Search for anything you've copied in one tap. Copy this to try it."
+            guard tutorial.hasCopiedExample else {
+                return "Search for anything you've copied in one tap. Copy this to try it."
+            }
+            return place == .search
+                ? "What you copied is just above the keyboard. Tap it to search."
+                : "Copied. Now tap +, then tap what you copied."
         case .links:
             return isBlank
                 ? "Open a page first. Then hold a link on it to see where it goes."

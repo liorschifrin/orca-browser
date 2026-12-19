@@ -792,6 +792,8 @@ struct SearchOverlay: View {
             }
         } else {
             guard let submission = SearchSubmission.make(text: text, provider: activeProvider) else { return }
+            // With a site chip showing, tapping what was copied only fills it in.
+            if trimmed == ChipTextField.oneLine(clipboardText) { Tutorial.shared.did(.quickSearch) }
             onSubmit(submission)
         }
     }
