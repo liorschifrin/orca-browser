@@ -535,6 +535,7 @@ struct SearchOverlay: View {
     private func useClipboard() {
         isShowingClipboard = false
         if shouldNavigateClipboard {
+            Tutorial.shared.did(.quickSearch)
             onSubmit(SearchSubmission(text: clipboardText))
         } else if text.isEmpty {
             // Set rather than typed: a chip remembered from the last search
@@ -791,6 +792,8 @@ struct SearchOverlay: View {
             }
         } else {
             guard let submission = SearchSubmission.make(text: text, provider: activeProvider) else { return }
+            // With a site chip showing, tapping what was copied only fills it in.
+            if trimmed == ChipTextField.oneLine(clipboardText) { Tutorial.shared.did(.quickSearch) }
             onSubmit(submission)
         }
     }

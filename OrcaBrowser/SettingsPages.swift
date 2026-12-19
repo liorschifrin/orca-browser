@@ -142,6 +142,8 @@ struct YouTubeSettingsRows: View {
                            help: "Offers to jump past sponsored segments, using SponsorBlock's list.")
             SettingsToggle("Time and chapters in top bar", isOn: $settings.showsHeaderTools)
             SettingsToggle("Hide Open App button", isOn: $settings.hidesOpenApp, help: "YouTube's button for its own app.")
+            SettingsToggle("Add to Play button", isOn: $settings.showsAddToPlay,
+                           help: "Saves videos to the Play app. Needs the shortcuts \"\(AddToPlay.shortcutName)\" and \"\(AddToPlay.tagsShortcutName)\".")
         }
     }
 }
@@ -256,6 +258,10 @@ struct DataSettingsPage: View {
                 ("Today", { HistoryStore.shared.clear(since: Calendar.current.startOfDay(for: .now)) }),
                 ("All", { HistoryStore.shared.clear(since: nil) }),
             ])
+        }
+        SettingsGroup {
+            SettingsLink(title: "Show tutorial", help: "The setup screen and the steps for new users.",
+                         action: Tutorial.shared.start) {}
         }
         #if DEBUG
         SettingsGroup {
