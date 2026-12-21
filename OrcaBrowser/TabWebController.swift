@@ -190,8 +190,10 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         }
         // Which frame asked. WebKit leaves it out for loads the app starts.
         let isFromPage = (action.sourceFrame as WKFrameInfo?)?.isMainFrame ?? true
-        // A tap in a frame (an ad) takes back an earlier tap in the page.
-        if Self.isUserTap(action) { linkTap.record(fromPage: isFromPage) }
+        // A tap in a frame (an ad) takes back an earlier tap in the page. So does
+        // one on a link that loads into a frame: WebKit doesn't say when that
+        // load fails, so the tap would be left for the page's script to use.
+        if Self.isUserTap(action) { linkTap.record(fromPage: isFromPage && isMainFrame) }
         // Reloading or going back isn't a tap, even right after one.
         if action.navigationType == .reload || action.navigationType == .backForward { linkTap.clear() }
         // Phone, email, App Store and other app links go to their app. Only
