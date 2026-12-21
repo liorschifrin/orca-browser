@@ -42,7 +42,8 @@ enum RedditPrompt {
     })();
     """
 
-    /// The user script for a new web view. It starts with the current setting.
+    /// The user script for a new web view. It starts with the setting at the
+    /// time; the app sends the current one when each page arrives.
     static func userScript(enabled: Bool) -> WKUserScript {
         WKUserScript(
             source: setScript(enabled: enabled) + script,

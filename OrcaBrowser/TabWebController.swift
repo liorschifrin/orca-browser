@@ -372,10 +372,19 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         )
         // The X pop-up script only acts once it's told the setting is on.
         webView.evaluateJavaScript(XAppPrompt.setScript(enabled: AppSettings.shared.keepsXInBrowser))
+        webView.evaluateJavaScript(Self.pageSettingsScript(AppSettings.shared))
         // Hidden banners often leave the page unable to scroll, or dimmed.
         if ContentBlocker.shared.hidesBanners(on: webView.url, privateRules: tab?.privateRules) {
             webView.evaluateJavaScript(CookieBanners.cleanUpScript)
         }
+    }
+
+    /// The YouTube top bar and Reddit pop-up user scripts start with the
+    /// settings from when the web view was made, so each new page gets the
+    /// current ones right after it starts. Reddit's sweep runs again with them.
+    static func pageSettingsScript(_ settings: AppSettings) -> String {
+        YouTubeHeader.settingsScript(hidesOpenApp: settings.hidesOpenApp, showsTools: settings.showsHeaderTools)
+            + RedditPrompt.setScript(enabled: settings.blockRedditPrompt)
     }
 
     /// Failure before anything arrived (offline, bad host, ...).
