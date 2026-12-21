@@ -117,6 +117,12 @@ final class VoiceSearch {
         }
     }
 
+    /// Whether voice search can work here as it is set up now.
+    static func isSupported() async -> Bool {
+        if AppSettings.shared.voiceSearchProvider == .openAI, VoiceSearchCredentials.apiKey != nil { return true }
+        return await OnDeviceTranscription.locale() != nil
+    }
+
     func begin(
         provider chosen: VoiceSearchProvider, dictation: OpenAIDictationOptions, isPrivate: Bool,
         purpose: VoiceSearchPurpose = .search
