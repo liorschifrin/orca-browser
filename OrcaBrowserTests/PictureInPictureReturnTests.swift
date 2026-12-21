@@ -169,10 +169,10 @@ struct PictureInPictureReturnTests {
 
     @Test func onlyYouTubeFramesReportPictureInPicture() {
         for host in ["youtube.com", "www.youtube.com", "M.YouTube.com", "www.youtube-nocookie.com"] {
-            #expect(BackgroundPlayback.isYouTubeHost(host), "\(host)")
+            #expect(PlaybackControl.isYouTube(host: host), "\(host)")
         }
         for host in ["example.com", "notyoutube.com", "youtube.com.example.com", "youtube-nocookie.co", ""] {
-            #expect(!BackgroundPlayback.isYouTubeHost(host), "\(host)")
+            #expect(!PlaybackControl.isYouTube(host: host), "\(host)")
         }
     }
 
@@ -183,8 +183,15 @@ struct PictureInPictureReturnTests {
         for _ in 0..<50 where view.url?.host != URL(string: site)!.host || view.isLoading {
             try await Task.sleep(for: .milliseconds(100))
         }
+        try await postPictureInPicture(in: tab)
+    }
+
+    /// Posts from the page that's already loaded, so no late commit undoes it.
+    private func postPictureInPicture(in tab: Tab, world: WKContentWorld = .page) async throws {
+        let view = try #require(tab.webView)
         _ = try await view.evaluateJavaScript(
-            "window.webkit.messageHandlers.\(BackgroundPlayback.pictureInPictureMessageName).postMessage({ active: true }); 0"
+            "window.webkit.messageHandlers.\(BackgroundPlayback.pictureInPictureMessageName).postMessage({ active: true }); 0",
+            in: nil, contentWorld: world
         )
         try await Task.sleep(for: .milliseconds(300))
     }
@@ -194,7 +201,12 @@ struct PictureInPictureReturnTests {
         defer { for tab in store.tabs { tab.teardown() } }
         try await claimPictureInPicture(from: "https://example.com/", in: tabs[0])
         #expect(!tabs[0].isInPictureInPicture)
+        // The app's own script reports videos on any site.
+        try await postPictureInPicture(in: tabs[0], world: SiteVideoControl.world)
+        #expect(tabs[0].isInPictureInPicture)
         // The same claim from a YouTube player is heard.
+        tabs[0].pageDidCommit()
+        #expect(!tabs[0].isInPictureInPicture)
         try await claimPictureInPicture(from: "https://www.youtube-nocookie.com/", in: tabs[0])
         #expect(tabs[0].isInPictureInPicture)
     }

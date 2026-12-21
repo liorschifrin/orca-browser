@@ -32,13 +32,6 @@ enum BackgroundPlayback {
     /// The script message handler the page reports picture in picture changes to.
     nonisolated static let pictureInPictureMessageName = "orcaPictureInPicture"
 
-    /// The sites the script below runs on, as its first line checks: YouTube,
-    /// and its players embedded in other sites' pages.
-    nonisolated static func isYouTubeHost(_ host: String) -> Bool {
-        let host = host.lowercased()
-        return ["youtube.com", "youtube-nocookie.com"].contains { host == $0 || host.hasSuffix("." + $0) }
-    }
-
     static var userScript: WKUserScript {
         WKUserScript(source: source, injectionTime: .atDocumentStart,
                      forMainFrameOnly: false, in: .page)

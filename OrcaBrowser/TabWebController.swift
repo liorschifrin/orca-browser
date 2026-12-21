@@ -168,9 +168,11 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
                   let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return }
             onPreviewLink(url)
         case BackgroundPlayback.pictureInPictureMessageName:
-            // Only YouTube's own frames, where the script runs; any other site
-            // could post here and keep its page from being unloaded.
-            guard BackgroundPlayback.isYouTubeHost(message.frameInfo.securityOrigin.host),
+            // From the app's own script on other sites, or YouTube's frames.
+            // Any other site could post here from the page's world and keep
+            // its page from being unloaded.
+            guard message.world.name == SiteVideoControl.world.name
+                    || PlaybackControl.isYouTube(host: message.frameInfo.securityOrigin.host),
                   let body = message.body as? [String: Any], let active = body["active"] as? Bool else { return }
             tab?.pictureInPictureChanged(active: active)
         case PlaybackControl.messageName:
