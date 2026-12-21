@@ -554,6 +554,13 @@ final class BrowserStore {
         }
     }
 
+    /// Applies the X post limit and count the same way.
+    func applyXPostLimit(_ settings: XPostLimit.PageSettings?) {
+        for tab in liveTabs {
+            tab.setXPostLimit(settings)
+        }
+    }
+
     /// Applies the Reddit pop-up setting to every tab that has a live web view.
     func applyRedditPromptSetting(_ enabled: Bool) {
         for tab in liveTabs {

@@ -32,6 +32,10 @@ struct SetupScreen: View {
                     SettingsToggle("Daily reel limit", isOn: $settings.limitsReels,
                                    help: "\(settings.reelLimit) reels a day.")
                 }
+                section("X") {
+                    SettingsToggle("Daily post limit", isOn: $settings.limitsXPosts,
+                                   help: "\(settings.xPostLimit) posts a day on the home page.")
+                }
                 section("Clipboard") {
                     SettingsToggle("Save clipboard history", isOn: $settings.savesClipboardHistory,
                                    help: "Keeps what you copy on this iPhone, so you can use it again. Skips Incognito and passwords.")

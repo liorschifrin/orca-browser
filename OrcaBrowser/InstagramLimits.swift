@@ -5,12 +5,12 @@ import WebKit
 /// - A daily reel limit. Every reel you swipe to counts once, and so does a
 ///   video elsewhere (the home feed, a profile) once it has played for 20
 ///   seconds. Past the limit, reels are covered by a card until the day
-///   starts over at `ReelBudget.resetHour`. A reel opened from your messages
+///   starts over at `DailyBudget.resetHour`. A reel opened from your messages
 ///   is free, though swiping on from it counts.
 /// - Following only. The home feed hides ads and posts from accounts you
 ///   don't follow.
 ///
-/// The count is kept by the app (`ReelBudget`), not the page, so closing a
+/// The count is kept by the app (`DailyBudget`), not the page, so closing a
 /// tab or reloading doesn't start it over. The page reports each reel it
 /// counts (`messageName`) and the app sends the new count to every page.
 ///
@@ -41,9 +41,9 @@ enum InstagramLimits {
         var resetsAtLabel: String
     }
 
-    static func pageSettings(_ settings: AppSettings, budget: ReelBudget, now: Date = .now) -> PageSettings? {
+    static func pageSettings(_ settings: AppSettings, budget: DailyBudget, now: Date = .now) -> PageSettings? {
         guard settings.limitsReels || settings.instagramFollowingOnly else { return nil }
-        let resetsAt = ReelBudget.nextReset(after: now)
+        let resetsAt = DailyBudget.nextReset(after: now)
         return PageSettings(
             reels: settings.limitsReels ? Reels(
                 limit: settings.reelLimit,
@@ -323,89 +323,5 @@ enum InstagramLimits {
     static func setScript(_ settings: PageSettings?) -> String {
         let json = settings.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) }
         return "window.__orcaInstagram = \(json ?? "null"); window.__applyOrcaInstagram && window.__applyOrcaInstagram();"
-    }
-}
-
-/// The reels counted toward today's limit. A day runs from `resetHour` to
-/// `resetHour` the next morning, in local time.
-@Observable
-final class ReelBudget {
-    static let shared = ReelBudget()
-    static let resetHour = 6
-    private static let key = "reelBudget.v1"
-
-    @ObservationIgnored private let defaults: UserDefaults
-    /// The day the list belongs to, as `day(for:)` names it.
-    private(set) var day: String
-    /// The saved list. A reel from an Incognito tab is saved as a placeholder,
-    /// so it still counts but its ID never reaches the disk.
-    private var saved: [String]
-    /// The real IDs behind this launch's placeholders.
-    private var privateIDs: [String: String] = [:]
-
-    private struct Saved: Codable {
-        var day: String
-        var seen: [String]
-    }
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        let saved = defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) }
-        day = saved?.day ?? ""
-        self.saved = saved?.seen ?? []
-    }
-
-    /// The reels counted on the day `now` falls in.
-    func seen(at now: Date = .now) -> [String] {
-        day == Self.day(for: now) ? saved.map { privateIDs[$0] ?? $0 } : []
-    }
-
-    /// Counts a reel, unless `limit` reels are already counted today.
-    func record(_ id: String, limit: Int = .max, isPrivate: Bool = false, at now: Date = .now) {
-        let today = Self.day(for: now)
-        if day != today {
-            day = today
-            saved = []
-            privateIDs = [:]
-        }
-        guard !seen(at: now).contains(id), saved.count < limit else { return }
-        if isPrivate {
-            let placeholder = "private-\(UUID().uuidString)"
-            privateIDs[placeholder] = id
-            saved.append(placeholder)
-        } else {
-            saved.append(id)
-        }
-        save()
-    }
-
-    /// Starts today's count over.
-    func reset() {
-        saved = []
-        privateIDs = [:]
-        save()
-    }
-
-    private func save() {
-        if let data = try? JSONEncoder().encode(Saved(day: day, seen: saved)) {
-            defaults.set(data, forKey: Self.key)
-        }
-    }
-
-    /// The calendar date a reel day started on: before the reset hour, it's
-    /// still yesterday.
-    static func day(for date: Date, calendar: Calendar = .current) -> String {
-        let early = calendar.component(.hour, from: date) < resetHour
-        let start = early ? calendar.date(byAdding: .day, value: -1, to: date) ?? date : date
-        let parts = calendar.dateComponents([.year, .month, .day], from: start)
-        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
-    }
-
-    /// The next time the count starts over.
-    static func nextReset(after date: Date, calendar: Calendar = .current) -> Date {
-        calendar.nextDate(
-            after: date, matching: DateComponents(hour: resetHour, minute: 0, second: 0),
-            matchingPolicy: .nextTime
-        ) ?? date.addingTimeInterval(24 * 60 * 60)
     }
 }
