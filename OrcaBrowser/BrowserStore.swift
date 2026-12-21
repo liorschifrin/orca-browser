@@ -278,11 +278,8 @@ final class BrowserStore {
     func archiveInactiveTabs(now: Date = .now) {
         let settings = AppSettings.shared
         guard !isRestoringSession, settings.autoArchiveTabs else { return }
-        // The other page of a split on screen is in use as well.
-        let partnerID = normalSplits.first { $0.contains(normalSelectedID) }?.other(than: normalSelectedID)
-        let closing = normalTabs.filter {
-            $0.id != partnerID && Self.shouldAutoArchive($0, selectedID: normalSelectedID, days: settings.autoArchiveDays, now: now)
-        }
+        let closing = Self.inactiveTabs(normalTabs, splits: normalSplits, selectedID: normalSelectedID,
+                                        days: settings.autoArchiveDays, now: now)
         guard !closing.isEmpty else { return }
         let ids = Set(closing.map(\.id))
         let entries = archivedTabs.filter { !ids.contains($0.id) }
@@ -424,9 +421,22 @@ final class BrowserStore {
         }
     }
 
-    static func shouldAutoArchive(_ tab: Tab, selectedID: Tab.ID, days: Int, now: Date) -> Bool {
-        days > 0 && !tab.isBlank && !tab.isIncognito && tab.id != selectedID
-            && now.timeIntervalSince(tab.lastOpenedAt) >= Double(days) * 24 * 60 * 60
+    /// A tab in a split goes with the page beside it: the two were on screen
+    /// together, so the pair is kept while either is current or was opened
+    /// lately, and is archived as a whole once both are old.
+    static func shouldAutoArchive(_ tab: Tab, partner: Tab? = nil, selectedID: Tab.ID, days: Int, now: Date) -> Bool {
+        let pair = [tab] + (partner.map { [$0] } ?? [])
+        return days > 0 && !tab.isBlank && !tab.isIncognito && !pair.contains { $0.id == selectedID }
+            && pair.allSatisfy { now.timeIntervalSince($0.lastOpenedAt) >= Double(days) * 24 * 60 * 60 }
+    }
+
+    /// The tabs the auto-archive pass takes, each judged with its split partner.
+    static func inactiveTabs(_ tabs: [Tab], splits: [TabSplit], selectedID: Tab.ID, days: Int, now: Date) -> [Tab] {
+        tabs.filter { tab in
+            let partnerID = splits.first { $0.contains(tab.id) }?.other(than: tab.id)
+            let partner = tabs.first { $0.id == partnerID }
+            return shouldAutoArchive(tab, partner: partner, selectedID: selectedID, days: days, now: now)
+        }
     }
 
     /// Opens whatever the user typed (a URL or a search) in a new tab.
@@ -612,6 +622,8 @@ final class BrowserStore {
     /// A page left behind goes quiet, and can't wait on a dialog nobody can see.
     private func leaveScreen(_ tab: Tab) {
         tab.lastViewed = .now
+        // It was on screen until now, so its inactivity starts now.
+        tab.lastOpenedAt = .now
         tab.pauseVideos()
         tab.answerDialog(.cancel)
     }

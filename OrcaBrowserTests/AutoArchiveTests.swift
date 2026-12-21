@@ -54,6 +54,38 @@ struct AutoArchiveTests {
         #expect(BrowserStore.shouldAutoArchive(old, selectedID: UUID(), days: 7, now: now))
     }
 
+    private var monthAgo: Date { now.addingTimeInterval(-30 * 24 * 60 * 60) }
+
+    @Test func aSplitIsKeptWhileEitherHalfIsRecent() {
+        let (recent, old, lone) = (tab(lastOpenedAt: now.addingTimeInterval(-60)), tab(lastOpenedAt: monthAgo), tab(lastOpenedAt: monthAgo))
+        let split = TabSplit(top: recent.id, bottom: old.id)
+        let closing = BrowserStore.inactiveTabs([recent, old, lone], splits: [split], selectedID: UUID(), days: 7, now: now)
+        #expect(closing.map(\.id) == [lone.id])
+    }
+
+    @Test func anOldSplitIsArchivedWhole() {
+        let (top, bottom) = (tab(lastOpenedAt: monthAgo), tab(lastOpenedAt: monthAgo))
+        let split = TabSplit(top: top.id, bottom: bottom.id)
+        let closing = BrowserStore.inactiveTabs([top, bottom], splits: [split], selectedID: UUID(), days: 7, now: now)
+        #expect(closing.map(\.id) == [top.id, bottom.id])
+        // The page beside the current one is in use too.
+        #expect(BrowserStore.inactiveTabs([top, bottom], splits: [split], selectedID: top.id, days: 7, now: now).isEmpty)
+    }
+
+    /// A session saved while only the current half of a split had its date
+    /// refreshed: after relaunch, the pair still goes together.
+    @Test func aRelaunchedSplitWithAnOldHalfStaysTogether() throws {
+        let records = [
+            SavedTab(id: UUID(), url: URL(string: "https://example.com/a"), title: nil, recency: 2, lastOpenedAt: now.addingTimeInterval(-60)),
+            SavedTab(id: UUID(), url: URL(string: "https://example.com/b"), title: nil, recency: 1, lastOpenedAt: monthAgo),
+            SavedTab(id: UUID(), url: URL(string: "https://example.com/c"), title: nil, recency: 3, lastOpenedAt: now),
+        ]
+        let decoded = try JSONDecoder().decode([SavedTab].self, from: JSONEncoder().encode(records))
+        let split = try JSONDecoder().decode(TabSplit.self, from: JSONEncoder().encode(TabSplit(top: records[0].id, bottom: records[1].id)))
+        let tabs = decoded.map { Tab(restoring: $0, hasSnapshot: false, favicon: nil) }
+        #expect(BrowserStore.inactiveTabs(tabs, splits: [split], selectedID: records[2].id, days: 7, now: now).isEmpty)
+    }
+
     @Test func lastOpenedDateSurvivesEncoding() throws {
         let saved = SavedTab(id: UUID(), url: URL(string: "https://example.com"), title: nil,
                              recency: 1, lastOpenedAt: now)
