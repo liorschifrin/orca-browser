@@ -67,6 +67,7 @@ struct BrowserView: View {
     /// stamp is held.
     @State private var isShowingBuildNotes = BuildStamp.current?.hasUnseenNotes ?? false
     private let settings = AppSettings.shared
+    private let tutorial = Tutorial.shared
     /// Height of the "Incognito" strip under the status bar.
     private static let incognitoBarHeight: CGFloat = 16
     @Environment(\.scenePhase) private var scenePhase
@@ -75,7 +76,10 @@ struct BrowserView: View {
         let store = BrowserStore()
         _store = State(initialValue: store)
         _isSearching = State(initialValue: false)
+        // Before the first frame, so a new install opens on the setup screen.
+        Tutorial.shared.startIfNeeded()
         #if DEBUG
+        Tutorial.shared.jumpForDebugging()
         // Simulator screenshots: `-debugSearchText "…"` opens search already typed into.
         if UserDefaults.standard.string(forKey: "debugSearchText") != nil {
             _isSearching = State(initialValue: true)
@@ -152,6 +156,13 @@ struct BrowserView: View {
                     onOpenBackground: {
                         if let page = takePeek(of: tab) { store.adoptPreview(page, inBackground: true) }
                     },
+                    onOpenLink: { link, inBackground in
+                        if inBackground {
+                            store.openInBackground(link)
+                        } else {
+                            store.open(SearchSubmission(text: link.absoluteString, url: link))
+                        }
+                    },
                     onOpen: { url in
                         tab.dismissPeek()
                         tab.load(url)
@@ -185,6 +196,7 @@ struct BrowserView: View {
                         && store.selectedTab?.isIncognito == isIncognito)
                     let splitsWith = searchOpensInSplit ? store.selectedTab : nil
                     closeSearch()
+                    tutorial.did(.search)
                     Task {
                         if replacing, let tab = store.selectedTab,
                            let url = submission.resolvedURL {
@@ -199,6 +211,8 @@ struct BrowserView: View {
                 onDismiss: closeSearch
             )
 
+            tutorialCard
+
             if isShowingBuildNotes, let stamp = BuildStamp.current, let notes = stamp.notes {
                 BuildNotesPeek(
                     stamp: stamp,
@@ -209,6 +223,11 @@ struct BrowserView: View {
                         isShowingBuildNotes = false
                     }
                 )
+            }
+
+            if tutorial.stage == .setup {
+                SetupScreen(settings: settings, onFinish: finishSetup)
+                    .transition(.opacity)
             }
 
             HoldMenuOverlay()
@@ -266,6 +285,16 @@ struct BrowserView: View {
         .onChange(of: isSwitching) {
             InteractionBudget.shared.isSwitching = isSwitching
             store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing)
+            if !isSwitching { tutorial.did(.tabs) }
+        }
+        // Started again from Settings: back to a normal page to practise on.
+        .onChange(of: tutorial.stage) {
+            guard tutorial.stage == .setup else { return }
+            if store.space == .incognito { toggleIncognito() }
+            closeSwitcher()
+        }
+        .onChange(of: store.selectedTab?.peek == nil) { _, isClosed in
+            if isClosed { tutorial.did(.links) }
         }
         .onChange(of: tabsOnScreen) { store.updatePagesOnScreen(pagesAreShowing: pagesAreShowing) }
         .onChange(of: scenePhase) {
@@ -291,6 +320,10 @@ struct BrowserView: View {
                 Translation.forgetChromeAvailability()
             } else {
                 HoldMenu.shared.dismiss()
+                // Already on the way out: by the time the app is in the
+                // background its pages are hidden, and X plays its video again
+                // when the page shows.
+                for tab in store.visibleTabs { tab.pauseSiteVideos() }
                 // The incognito window never survives leaving the app: coming
                 // back shows the last normal tab, as if it had never existed.
                 if scenePhase == .background { lockIncognito() }
@@ -389,7 +422,7 @@ struct BrowserView: View {
                 onOpen: { url in
                     isShowingHistory = false
                     Task {
-                        store.open(url.absoluteString)
+                        store.open(SearchSubmission(text: url.absoluteString, url: url))
                         closeSwitcher()
                     }
                 },
@@ -436,8 +469,11 @@ struct BrowserView: View {
             PerformanceTrace.signposter.emitEvent("Browser shell mounted")
             VoiceSearch.removeLeftoverRecordingsOnce()
             await store.restoreSession()
-            if store.selectedTab?.isBlank == true, !isSearching { openSearch() }
+            if store.selectedTab?.isBlank == true, !isSearching, tutorial.stage == nil { openSearch() }
             if isSwitching { switcherReloadTrigger += 1 }
+            #if DEBUG
+            if UserDefaults.standard.string(forKey: "debugTutorial") == "switcher" { openSwitcher() }
+            #endif
             ContentBlocker.shared.start()
             ClipboardOverlay.shared.install()
             DictationWindow.install()
@@ -484,22 +520,28 @@ struct BrowserView: View {
         }
     }
 
-    /// The tab whose video the playback bar controls: the current one, or the
-    /// page beside it, so the bar stays while you use the other page.
-    private var playbackTab: Tab? { store.visibleTabs.first(where: \.playback.isAvailable) }
+    /// The tab with a YouTube video, for the sponsor skip button: the current
+    /// one, or the page beside it.
+    private var youTubeTab: Tab? { store.visibleTabs.first(where: { $0.playback.isAvailable && !$0.playback.isSite }) }
 
     private var chaptersTab: Tab? { store.visibleTabs.first(where: \.isShowingChapters) }
 
+    /// The tab whose video the playback bar controls: the current one, or the
+    /// page beside it, so the bar stays while you use the other page. Only
+    /// videos whose kind of bar (YouTube or other sites) is turned on count.
+    private var barTab: Tab? { store.visibleTabs.first(where: { settings.showsBar(for: $0.playback) }) }
+
     /// Room the playback bar takes above the bottom bar: none unless there's
-    /// a watch page on screen.
+    /// a video to control on screen.
     private var playbackBarHeight: CGFloat {
-        settings.showsPlaybackBar && playbackTab != nil ? PlaybackBar.height : 0
+        guard let state = barTab?.playback else { return 0 }
+        return PlaybackBar.height(for: state)
     }
 
     /// Seconds the skip button would jump past the sponsored segment
     /// playing now; nil when there's no such segment (or no button).
     private var sponsorSecondsLeft: Int? {
-        guard settings.showsSponsorSkip, let playback = playbackTab?.playback,
+        guard settings.showsSponsorSkip, let playback = youTubeTab?.playback,
               let seconds = playback.sponsorSecondsLeft, seconds > 0 else { return nil }
         return seconds
     }
@@ -723,13 +765,14 @@ struct BrowserView: View {
                     onPreviewLink: { url in
                         store.focusSplitPage(tab)
                         guard tab.id == store.selectedTabID else { return }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         tab.openPeek(url)
                     },
                     onVisible: {
                         tab.finishRestoringIfVisible()
                         tab.reloadAfterCrashIfVisible()
                     },
-                    onTouch: { store.focusSplitPage(tab) },
+                    onTouch: { _ in store.focusSplitPage(tab) },
                     onResize: { tab.pageScrolled() }
                 )
                 .frame(width: frame.width, height: frame.height)
@@ -743,7 +786,7 @@ struct BrowserView: View {
 
             // Before the bars, so it slides in from under them.
             ZStack {
-                if let tab = playbackTab, let seconds = sponsorSecondsLeft {
+                if let tab = youTubeTab, let seconds = sponsorSecondsLeft {
                     SponsorSkipButton(seconds: seconds) { tab.send(.skipSponsor) }
                         .transition(.move(edge: .bottom))
                 }
@@ -752,7 +795,7 @@ struct BrowserView: View {
             .padding(.bottom, barHeight + playbackBarHeight)
             .animation(.easeOut(duration: 0.25), value: sponsorSecondsLeft != nil)
 
-            if let tab = playbackTab, settings.showsPlaybackBar {
+            if let tab = barTab {
                 PlaybackBar(tab: tab)
                     .padding(.bottom, barHeight)
             }
@@ -826,7 +869,9 @@ struct BrowserView: View {
             } else if tab.isBlank {
                 StartView()
             } else if let error = tab.loadError {
-                ErrorView(error: error, retry: tab.retryFailedLoad)
+                ErrorView(error: error, retry: tab.retryFailedLoad) { url in
+                    store.open(SearchSubmission(text: "", url: url))
+                }
             }
         }
         .frame(width: frame.width, height: frame.height)
@@ -854,6 +899,7 @@ struct BrowserView: View {
                         onShowTabs: openSwitcher,
                         tabsMenu: { tabsMenu },
                         onShowBuildNotes: { isShowingBuildNotes = true },
+                        onNetworkSignIn: { store.open(SearchSubmission(text: "", url: NetworkStatus.signInURL)) },
                         onVoiceSearch: openVoiceQuery
                     )
                     // Put the address strip just above the physical bottom edge.
@@ -912,6 +958,7 @@ struct BrowserView: View {
     }
 
     private func openVoiceQuery(_ url: URL) {
+        tutorial.did(.voice)
         Task {
             if url.scheme == "com.openai.chat" {
                 let opened = await ChatGPTLink.open(url) { link, appOnly in
@@ -926,6 +973,36 @@ struct BrowserView: View {
             store.open(url.absoluteString)
             closeSwitcher()
         }
+    }
+
+    // MARK: - Tutorial
+
+    /// Above the bar on a page. Search and the switcher use the bottom of the
+    /// screen themselves, so there it goes at the top.
+    @ViewBuilder
+    private var tutorialCard: some View {
+        let place: TutorialCard.Place = isSearching ? .search : isSwitching ? .switcher : .page
+        let isCovered = store.selectedTab?.peek != nil || settingsPanel.isOpen || voiceQuery.isPresented
+        ZStack {
+            if !isCovered, TutorialCard.shows(tutorial.stage, in: place) {
+                TutorialCard(tutorial: tutorial, place: place, isBlank: store.selectedTab?.isBlank ?? true)
+                    .padding(.bottom, barHeight + playbackBarHeight + 8)
+                    .padding(.top, 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: place == .page ? .bottom : .top)
+                    .id(place)
+                    .transition(.opacity.combined(with: .offset(y: place == .page ? 12 : -12)))
+            }
+        }
+        .ignoresSafeArea(.keyboard)
+        .animation(.snappy(duration: 0.25), value: tutorial.stage)
+        .animation(.snappy(duration: 0.25), value: place)
+        .animation(.snappy(duration: 0.25), value: isCovered)
+    }
+
+    private func finishSetup(showingSteps: Bool) {
+        withAnimation(.easeOut(duration: 0.25)) { tutorial.finishSetup(showingSteps: showingSteps) }
+        // What opening the app on an empty tab does otherwise.
+        if !showingSteps, store.selectedTab?.isBlank == true { openSearch() }
     }
 
     // MARK: - Page dialogs

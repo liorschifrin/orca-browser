@@ -22,6 +22,9 @@ struct SearchOverlay: View {
 
     /// What's typed after the chip (or all of it when there is no chip).
     @State private var text = ""
+    @State private var selection = ChipTextField.Selection()
+    /// A non-nil filter temporarily takes over the field, leaving the query and chip intact.
+    @State private var providerFilter: String?
     @State private var suggestionService = SearchSuggestionService()
     @State private var remoteSuggestions: [String] = []
     @State private var completedSuggestionRequest: SearchSuggestionRequest?
@@ -40,6 +43,8 @@ struct SearchOverlay: View {
     /// Where the field's cursor goes next (once).
     @State private var selectionRequest: FieldSelectionRequest?
     @State private var hasEditedText = false
+    /// Picking a site should not send the retained query to its suggestions endpoint.
+    @State private var waitingForProviderEdit = false
     @State private var isShowingClipboard = false
     /// A calculation, conversion or time answer for the typed text, if any.
     @State private var answer: SmartSearchAnswer.Answer?
@@ -81,6 +86,7 @@ struct SearchOverlay: View {
             }
                 .animation(.snappy(duration: 0.2), value: isShowingClipboard)
                 .animation(.snappy(duration: 0.2), value: answer)
+                .animation(.snappy(duration: 0.2), value: showsSpeedTest)
                 .animation(.snappy(duration: 0.2), value: isShowingOtherSuggestions)
                 .animation(.snappy(duration: 0.2), value: settings.suggestionLook)
                 .padding(.horizontal, 16)
@@ -207,18 +213,25 @@ struct SearchOverlay: View {
             SmartAnswerCard(answer: answer, onReplace: replaceText)
                 .transition(.opacity.combined(with: .offset(y: 12)))
         }
+        if showsSpeedTest {
+            SpeedTestCard { onSubmit(SearchSubmission(text: "", url: SpeedTest.url)) }
+                .transition(.opacity.combined(with: .offset(y: 12)))
+        }
     }
 
     /// Suggestions, the clipboard and the field share one panel.
     private var panelLayout: some View {
         VStack(spacing: 10) {
-            extras
+            if providerFilter == nil { extras }
             VStack(spacing: 0) {
                 if showsRemoteSuggestions {
                     suggestionRows
                     Divider().padding(.horizontal, 16)
                 }
-                if suggestedProvider != nil || !clipboardText.isEmpty || settings.savesClipboardHistory {
+                if providerFilter != nil {
+                    providerList
+                    Divider().padding(.horizontal, 16)
+                } else if suggestedProvider != nil || !clipboardText.isEmpty || settings.savesClipboardHistory {
                     HStack(spacing: 4) {
                         if let provider = suggestedProvider { suggestionChip(provider, height: 26) }
                         if clipboardText.isEmpty {
@@ -244,11 +257,16 @@ struct SearchOverlay: View {
     /// No card behind the suggestions; everything lines up with the field's text.
     private var floatingLayout: some View {
         VStack(spacing: 6) {
-            extras
+            if providerFilter == nil { extras }
             if showsRemoteSuggestions {
                 suggestionRows
             }
-            floatingClipboardBar
+            if providerFilter != nil {
+                providerList
+                    .background(.regularMaterial, in: .rect(cornerRadius: 22))
+            } else {
+                floatingClipboardBar
+            }
             field(hasBackground: true)
                 .padding(.top, 4)
         }
@@ -339,7 +357,7 @@ struct SearchOverlay: View {
         SearchSuggestionRequest.make(
             text: text, provider: activeProvider, enabled: settings.searchSuggestions,
             isPresented: isPresented && scenePhase == .active,
-            isEditing: isFocused && hasEditedText,
+            isEditing: providerFilter == nil && !waitingForProviderEdit && isFocused && hasEditedText,
             isIncognito: isIncognito || isInIncognitoWindow,
             inEnglish: settings.googleInEnglish
         )
@@ -362,9 +380,11 @@ struct SearchOverlay: View {
 
     /// Restores the remembered query and enabled provider without interpreting an ordinary query as a shortcut.
     private func resetInput() {
+        providerFilter = nil
         suppressActivation = false
         shouldMatchShortcut = false
         hasEditedText = false
+        waitingForProviderEdit = false
         isShowingOtherSuggestions = false
         activeProvider = settings.searchProviders.first { $0.id == initialProviderID && $0.isEnabled }
         typedShortcut = nil
@@ -515,6 +535,7 @@ struct SearchOverlay: View {
     private func useClipboard() {
         isShowingClipboard = false
         if shouldNavigateClipboard {
+            Tutorial.shared.did(.quickSearch)
             onSubmit(SearchSubmission(text: clipboardText))
         } else if text.isEmpty {
             // Set rather than typed: a chip remembered from the last search
@@ -575,33 +596,99 @@ struct SearchOverlay: View {
         }
     }
 
+    private var pickerMatches: [SearchProvider] {
+        SearchProvider.pickerMatches(for: providerFilter ?? "", in: settings.searchProviders)
+    }
+
+    private var providerList: some View {
+        let matches = pickerMatches
+        return ScrollView {
+            VStack(spacing: 0) {
+                if matches.isEmpty {
+                    Text("No matching providers").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                ForEach(matches) { provider in
+                    Button {
+                        finishPicking(provider)
+                    } label: {
+                        HStack {
+                            SearchProviderChip(provider: provider)
+                            Spacer()
+                            Text(provider.shortcuts.joined(separator: ", "))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Search with \(provider.name)")
+                }
+            }
+        }
+        .scrollDismissesKeyboard(.never)
+        .frame(height: CGFloat(min(5, max(1, matches.count))) * 44)
+        .padding(.vertical, 4)
+    }
+
+    private func finishPicking(_ provider: SearchProvider? = nil) {
+        // Finish IME composition while the field is still bound to the filter.
+        selection.field?.unmarkText()
+        if let provider {
+            activeProvider = provider
+            typedShortcut = nil
+            suppressActivation = false
+            hasEditedText = true
+            waitingForProviderEdit = true
+        }
+        providerFilter = nil
+        isFocused = true
+        moveCaretToEnd()
+    }
+
     private var appendButton: some View {
-        Button(action: appendToSearch) {
+        let isEmpty = text.isEmpty && activeProvider == nil
+        return Button(action: appendToSearch) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Add to search")
-        .accessibilityHint("Moves the cursor to the end with a space ready for more text")
+        .accessibilityLabel(providerFilter != nil ? "Cancel provider selection"
+            : isEmpty ? "Choose a search provider" : "Add to search")
+        .accessibilityHint(providerFilter != nil ? "Restores the query"
+            : isEmpty ? "Type to filter providers" : "Moves to the end and adds a space. Tap again to choose a search provider.")
     }
 
     private var chipImage: UIImage? {
-        activeProvider.flatMap { ChipImages.image(for: $0, scale: displayScale) }
+        guard providerFilter == nil else { return nil }
+        return activeProvider.flatMap { ChipImages.image(for: $0, scale: displayScale) }
     }
 
     private var queryField: some View {
-        ChipTextField(
-            placeholder: activeProvider.map { "Search \($0.name)" } ?? "Search or enter address",
-            text: $text,
+        let placeholder = providerFilter != nil ? "Filter search providers"
+            : activeProvider.map { "Search \($0.name)" } ?? "Search or enter address"
+        // Late keyboard callbacks from the picker must never edit the saved query.
+        let input = providerFilter == nil ? $text : Binding<String>(
+            get: { providerFilter ?? "" },
+            set: { if providerFilter != nil { providerFilter = $0 } }
+        )
+        return ChipTextField(
+            selection: selection,
+            placeholder: placeholder,
+            text: input,
             chip: chipImage,
-            chipID: activeProvider?.id,
+            chipID: providerFilter == nil ? activeProvider?.id : nil,
             chipWord: activeProvider.map { typedShortcut ?? $0.shortcuts.first ?? "" } ?? "",
             isFocused: $isFocused,
             selectionRequest: selectionRequest,
             onDeleteChip: { query in dissolveProvider(keeping: query) },
             onReplaceChip: { newText, caret in
+                waitingForProviderEdit = false
                 // Typed over a selection that included the chip: start over without it.
                 activeProvider = nil
                 typedShortcut = nil
@@ -612,6 +699,8 @@ struct SearchOverlay: View {
             },
             onTapChip: { dissolveProvider(keeping: text) },
             onEdit: {
+                guard providerFilter == nil else { return }
+                waitingForProviderEdit = false
                 if text.isEmpty { suppressActivation = false }
                 shouldMatchShortcut = true
             },
@@ -619,8 +708,8 @@ struct SearchOverlay: View {
         )
         // The field has no placeholder of its own; this one sits after the chip, if any.
         .overlay(alignment: .topLeading) {
-            if text.isEmpty {
-                Text(activeProvider.map { "Search \($0.name)" } ?? "Search or enter address")
+            if input.wrappedValue.isEmpty {
+                Text(placeholder)
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .padding(.leading, chipImage?.size.width ?? 0)
@@ -633,8 +722,14 @@ struct SearchOverlay: View {
 
     private var clearButton: some View {
         // Always laid out so the field's width doesn't change when it appears.
-        let showsClear = !text.isEmpty || activeProvider != nil
+        let showsClear = providerFilter.map { !$0.isEmpty } ?? (!text.isEmpty || activeProvider != nil)
         return Button {
+            if providerFilter != nil {
+                selection.field?.unmarkText()
+                providerFilter = ""
+                selectionRequest = .caret(0)
+                return
+            }
             // Everything goes, the chip included.
             text = ""
             activeProvider = nil
@@ -683,6 +778,10 @@ struct SearchOverlay: View {
 
     /// Submits the selected site query, opens its homepage for an empty query, or dismisses an empty entry.
     private func submit() {
+        if providerFilter != nil {
+            if let provider = pickerMatches.first { finishPicking(provider) }
+            return
+        }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             // A chip with nothing after it opens that site's front page.
@@ -693,13 +792,27 @@ struct SearchOverlay: View {
             }
         } else {
             guard let submission = SearchSubmission.make(text: text, provider: activeProvider) else { return }
+            // With a site chip showing, tapping what was copied only fills it in.
+            if trimmed == ChipTextField.oneLine(clipboardText) { Tutorial.shared.did(.quickSearch) }
             onSubmit(submission)
         }
     }
 
     /// Keeps the current entry open with one trailing space and activates a completed shortcut if present.
     private func appendToSearch() {
+        if providerFilter != nil {
+            finishPicking()
+            return
+        }
         onAppend()
+        if selection.canPickProvider(for: text) {
+            isShowingClipboard = false
+            isShowingOtherSuggestions = false
+            providerFilter = ""
+            selectionRequest = .caret(0)
+            isFocused = true
+            return
+        }
         // Preserve the entry itself; normalize only its trailing whitespace.
         while text.last?.isWhitespace == true { text.removeLast() }
         if !text.isEmpty { text.append(" ") }
@@ -713,6 +826,11 @@ struct SearchOverlay: View {
         answer = activeProvider == nil
             ? SmartSearchAnswer.evaluate(text)
             : nil
+    }
+
+    /// "speed test", "wifi check" and the like offer the speed test page.
+    private var showsSpeedTest: Bool {
+        answer == nil && activeProvider == nil && SpeedTest.matches(text)
     }
 
     /// Swaps what's typed for an answer, with the cursor after it.
@@ -732,6 +850,45 @@ struct SearchOverlay: View {
     private func dismiss() {
         isFocused = false
         onDismiss()
+    }
+}
+
+/// Offered above the field for "speed test" and the like: opens the speed
+/// test page, which starts measuring right away.
+private struct SpeedTestCard: View {
+    let action: () -> Void
+    private let network = NetworkStatus.shared
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: "speedometer")
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Test Connection Speed")
+                        .font(.headline)
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right")
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 4)
+            .contentShape(.rect(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
+        .background(.regularMaterial, in: .rect(cornerRadius: 16))
+        .accessibilityHint("Opens the Cloudflare speed test")
+    }
+
+    private var detail: String {
+        let site = "speed.cloudflare.com"
+        if network.state == .offline { return "Offline · \(site)" }
+        guard let name = network.connection.name else { return site }
+        return "On \(name) · \(site)"
     }
 }
 

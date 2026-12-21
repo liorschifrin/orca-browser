@@ -107,6 +107,10 @@ struct BlockingSettingsPage: View {
             SettingsToggle("Archive button on articles", isOn: $settings.showsArchiveButton,
                            help: "Opens the article in archive.ph, often without the paywall. The site menu offers it on every page.")
         }
+        SettingsGroup {
+            SettingsToggle("Video controls on other sites", isOn: $settings.showsSiteVideoBar,
+                           help: "Play, skip, speed, picture in picture and fullscreen above the bottom bar once a video plays with sound or you tap it. X and Reddit also get a scrubber, sound and repeat, and SoundCloud a scrubber. Videos with subtitles get a captions button. Switching tabs or leaving the app pauses them, unless they're in picture in picture.")
+        }
     }
 }
 
@@ -133,11 +137,13 @@ struct YouTubeSettingsRows: View {
         }
         SettingsGroup {
             SettingsToggle("Playback controls", isOn: $settings.showsPlaybackBar,
-                           help: "A bar with speed, quality, captions, skip and picture in picture.")
+                           help: "A bar with speed, quality, captions, skip and picture in picture, also for YouTube videos on other sites. Its scrubber previews the video.")
             SettingsToggle("Skip sponsors button", isOn: $settings.showsSponsorSkip,
                            help: "Offers to jump past sponsored segments, using SponsorBlock's list.")
             SettingsToggle("Time and chapters in top bar", isOn: $settings.showsHeaderTools)
             SettingsToggle("Hide Open App button", isOn: $settings.hidesOpenApp, help: "YouTube's button for its own app.")
+            SettingsToggle("Add to Play button", isOn: $settings.showsAddToPlay,
+                           help: "Saves videos to the Play app. Needs the shortcuts \"\(AddToPlay.shortcutName)\" and \"\(AddToPlay.tagsShortcutName)\".")
         }
     }
 }
@@ -252,6 +258,10 @@ struct DataSettingsPage: View {
                 ("Today", { HistoryStore.shared.clear(since: Calendar.current.startOfDay(for: .now)) }),
                 ("All", { HistoryStore.shared.clear(since: nil) }),
             ])
+        }
+        SettingsGroup {
+            SettingsLink(title: "Show tutorial", help: "The setup screen and the steps for new users.",
+                         action: Tutorial.shared.start) {}
         }
         #if DEBUG
         SettingsGroup {
