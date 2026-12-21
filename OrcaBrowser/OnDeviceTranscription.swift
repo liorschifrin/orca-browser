@@ -5,11 +5,23 @@ import Speech
 /// takes over when OpenAI fails or is too slow, so it must not need the network
 /// (beyond a one-time model download).
 enum OnDeviceTranscription {
+    /// The model's version of the iPhone's language; nil where this device or
+    /// language has none.
+    static func locale() async -> Locale? {
+        guard SpeechTranscriber.isAvailable else { return nil }
+        return await SpeechTranscriber.supportedLocale(
+            equivalentTo: Locale(identifier: Locale.preferredLanguages.first ?? Locale.current.identifier)
+        )
+    }
+
+    /// Gets the model ahead of time, if it isn't here yet.
+    static func downloadModel() async throws {
+        guard let locale = await locale() else { return }
+        try await LiveSpeechSession(locale: locale).prepare {}
+    }
+
     static func transcribe(_ url: URL) async throws -> String {
-        guard SpeechTranscriber.isAvailable,
-              let locale = await SpeechTranscriber.supportedLocale(
-                equivalentTo: Locale(identifier: Locale.preferredLanguages.first ?? Locale.current.identifier)
-              ) else {
+        guard let locale = await locale() else {
             throw VoiceSearchError.message("Apple's on-device speech model isn't available for this device or language.")
         }
         let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)

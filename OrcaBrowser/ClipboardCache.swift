@@ -197,6 +197,9 @@ final class ClipboardCache {
     /// opening passes `userInitiated` since a prompt is expected there.
     func refresh(userInitiated: Bool = false) {
         guard userInitiated || access == .allowed else { return }
+        // Someone's very first search shouldn't open with the Allow Paste
+        // prompt; the tutorial's next step is about the clipboard.
+        if access == .unknown, Tutorial.shared.step == .search { return }
         // Opening search or receiving another clipboard notification must not
         // cancel an in-flight Universal Clipboard fetch and start it over.
         guard refreshTask == nil else { return }
