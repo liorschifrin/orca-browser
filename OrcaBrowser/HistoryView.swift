@@ -76,6 +76,15 @@ struct HistoryView: View {
                     onPresented: {},
                     onOpenNewTab: { finishPeek { onAdoptPeek(peek.tab, false) } },
                     onOpenBackground: { finishPeek { onAdoptPeek(peek.tab, true) } },
+                    onOpenLink: { link, inBackground in
+                        if inBackground {
+                            onOpenInBackground(link)
+                        } else {
+                            peek.tab.teardown()
+                            self.peek = nil
+                            onOpen(link)
+                        }
+                    },
                     onOpen: { url in
                         peek.tab.teardown()
                         self.peek = nil
