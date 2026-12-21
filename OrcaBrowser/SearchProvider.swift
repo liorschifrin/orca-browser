@@ -155,13 +155,22 @@ struct SearchProvider: Codable, Identifiable, Equatable {
         suggestions(for: input, in: providers).first
     }
 
+    static func pickerMatches(for filter: String, in providers: [Self]) -> [Self] {
+        let term = normalize(filter)
+        guard !term.isEmpty else { return providers.filter(\.isEnabled) }
+        return rankedMatches(term, in: providers, includeSubstrings: true)
+    }
+
     /// Offered only while the first word is still being typed: once a space
     /// follows it, it wasn't a site after all.
     static func suggestions(for input: String, in providers: [Self]) -> [Self] {
         guard !input.drop(while: \.isWhitespace).contains(where: \.isWhitespace) else { return [] }
         let token = normalize(String(input.trimmingCharacters(in: .whitespacesAndNewlines).prefix(while: { !$0.isWhitespace })))
         guard !token.isEmpty else { return [] }
-        /// Orders exact shortcuts before exact names/domains and then prefix matches.
+        return rankedMatches(token, in: providers, includeSubstrings: false)
+    }
+
+    private static func rankedMatches(_ token: String, in providers: [Self], includeSubstrings: Bool) -> [Self] {
         func rank(_ provider: Self) -> Int? {
             let shortcuts = provider.shortcuts.map(normalize)
             let name = normalize(provider.name)
@@ -169,6 +178,7 @@ struct SearchProvider: Codable, Identifiable, Equatable {
             if shortcuts.contains(token) { return 0 }
             if name == token || domain == token { return 1 }
             if shortcuts.contains(where: { $0.hasPrefix(token) }) || name.hasPrefix(token) || domain.hasPrefix(token) { return 2 }
+            if includeSubstrings, name.contains(token) || domain.contains(token) || shortcuts.contains(where: { $0.contains(token) }) { return 3 }
             return nil
         }
         return providers.enumerated().compactMap { index, provider -> (Self, Int, Int)? in
