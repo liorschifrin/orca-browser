@@ -187,27 +187,12 @@ struct BrowserView: View {
                 showsIncognitoToggle: editingURL == nil && !searchOpensInSplit,
                 isInIncognitoWindow: store.space == .incognito,
                 isIncognito: $searchIsIncognito,
+                pageSource: { store.searchablePages(providers: AppSettings.shared.searchProviders) },
                 onAppend: {
                     replaceGoogleSearchOnSubmit = searchOpenedFromGoogle
                 },
-                onSubmit: { submission in
-                    let isIncognito = searchIsIncognito
-                    let replacing = editingURL != nil || (replaceGoogleSearchOnSubmit
-                        && store.selectedTab?.isIncognito == isIncognito)
-                    let splitsWith = searchOpensInSplit ? store.selectedTab : nil
-                    closeSearch()
-                    tutorial.did(.search)
-                    Task {
-                        if replacing, let tab = store.selectedTab,
-                           let url = submission.resolvedURL {
-                            tab.load(url, input: submission.text, providerID: submission.providerID)
-                        } else {
-                            store.open(submission, isIncognito: isIncognito)
-                            if let splitsWith { store.pairWithCurrent(splitsWith) }
-                        }
-                        closeSwitcher()
-                    }
-                },
+                onSubmit: submitSearch,
+                onOpenPage: openPage,
                 onDismiss: closeSearch
             )
 
@@ -1101,6 +1086,59 @@ struct BrowserView: View {
             ?? store.selectedTab?.searchText
             ?? ""
         withAnimation(.easeOut(duration: 0.2)) { isSearching = true }
+    }
+
+    private func submitSearch(_ submission: SearchSubmission) {
+        let isIncognito = searchIsIncognito
+        let replacing = editingURL != nil || (replaceGoogleSearchOnSubmit
+            && store.selectedTab?.isIncognito == isIncognito)
+        let splitsWith = searchOpensInSplit ? store.selectedTab : nil
+        closeSearch()
+        tutorial.did(.search)
+        Task {
+            if replacing, let tab = store.selectedTab,
+               let url = submission.resolvedURL {
+                tab.load(url, input: submission.text, providerID: submission.providerID)
+            } else {
+                store.open(submission, isIncognito: isIncognito)
+                if let splitsWith { store.pairWithCurrent(splitsWith) }
+            }
+            closeSwitcher()
+        }
+    }
+
+    /// One of your pages was picked in search. An open tab is switched to
+    /// and a closed one reopened, each as it was; a History page opens like
+    /// a typed address. Opened beside the current page, each goes there.
+    private func openPage(_ match: PageSearch.Match) {
+        let splitsWith = searchOpensInSplit ? store.selectedTab : nil
+        switch match.source {
+        case .open:
+            guard let tab = store.tabs.first(where: { $0.id == match.tabID }) else { break }
+            closeSearch()
+            if let splitsWith, store.canSplit(with: tab), splitsWith.id == store.selectedTab?.id {
+                store.openSplit(with: tab)
+            } else {
+                store.select(tab)
+            }
+            closeSwitcher()
+            return
+        case .closed:
+            guard let entry = store.archivedTabs.first(where: { $0.id == match.tabID }) else { break }
+            closeSearch()
+            do {
+                try store.restoreArchived(entry, inBackground: false)
+                if let splitsWith { store.pairWithCurrent(splitsWith) }
+                closeSwitcher()
+                return
+            } catch {
+                // Its saved files are gone: open the address instead.
+            }
+        case .history:
+            break
+        }
+        // Gone meanwhile, or from History.
+        submitSearch(SearchSubmission(text: match.url.absoluteString, url: match.url))
     }
 
     private func closeSearch() {

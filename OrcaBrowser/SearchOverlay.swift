@@ -16,8 +16,12 @@ struct SearchOverlay: View {
     /// Everything typed there is private already, so there's nothing to toggle.
     var isInIncognitoWindow = false
     @Binding var isIncognito: Bool
+    /// Your open tabs, closed tabs and History, read when first needed.
+    var pageSource: () -> [PageSearch.Page] = { [] }
     let onAppend: () -> Void
     let onSubmit: (SearchSubmission) -> Void
+    /// One of your pages was picked: switch to it, reopen it, or open it.
+    var onOpenPage: (PageSearch.Match) -> Void = { _ in }
     let onDismiss: () -> Void
 
     /// What's typed after the chip (or all of it when there is no chip).
@@ -46,6 +50,9 @@ struct SearchOverlay: View {
     /// Picking a site should not send the retained query to its suggestions endpoint.
     @State private var waitingForProviderEdit = false
     @State private var isShowingClipboard = false
+    /// Your pages, ready to match; read once each time search opens.
+    @State private var pageCandidates: [PageSearch.Candidate]?
+    @State private var pageMatches: [PageSearch.Match] = []
     /// A calculation, conversion or time answer for the typed text, if any.
     @State private var answer: SmartSearchAnswer.Answer?
     private let clipboardCache = ClipboardCache.shared
@@ -108,11 +115,17 @@ struct SearchOverlay: View {
         )
         .task(id: remoteSuggestionRequest) {
             let request = remoteSuggestionRequest
-            remoteSuggestions = []
-            completedSuggestionRequest = nil
             guard let request else {
+                remoteSuggestions = []
+                completedSuggestionRequest = nil
                 await suggestionService.clearCache()
                 return
+            }
+            // The last answer stays up while the next one loads, so the rows
+            // (and your pages above them) don't jump at every letter.
+            if completedSuggestionRequest.map({ !request.continues($0) }) ?? false {
+                remoteSuggestions = []
+                completedSuggestionRequest = nil
             }
             do {
                 try await Task.sleep(for: .milliseconds(200))
@@ -121,9 +134,33 @@ struct SearchOverlay: View {
                 guard remoteSuggestionRequest == request else { return }
                 completedSuggestionRequest = request
                 remoteSuggestions = values
+            } catch is CancellationError {
+                // A newer request took over and shows its answer.
             } catch {
-                // Offline, cancelled, or changed endpoint: typing still works normally.
+                // Offline or a bad answer: typing still works normally.
+                guard remoteSuggestionRequest == request else { return }
+                remoteSuggestions = []
+                completedSuggestionRequest = nil
             }
+        }
+        .task(id: pageQuery) {
+            guard let query = pageQuery else {
+                pageMatches = []
+                return
+            }
+            if pageCandidates == nil {
+                let pages = pageSource()
+                let candidates = await Task.detached(priority: .userInitiated) {
+                    pages.map(PageSearch.Candidate.init)
+                }.value
+                guard !Task.isCancelled else { return }
+                pageCandidates = candidates
+            }
+            guard let candidates = pageCandidates else { return }
+            pageMatches = PageSearch.matches(
+                for: query.text, in: candidates, limit: query.limit,
+                siteHost: query.siteHost, showsAllWhenEmpty: query.showsAll
+            )
         }
         .onAppear {
             // Presented at launch: grab the keyboard right away.
@@ -144,6 +181,10 @@ struct SearchOverlay: View {
             #endif
         }
         .onChange(of: isPresented) { _, nowPresented in
+            // Tabs and History may have changed since search was last open.
+            pageCandidates = nil
+            pageMatches = []
+            PageIcons.forget()
             if nowPresented {
                 resetInput()
                 isFocused = true
@@ -195,6 +236,68 @@ struct SearchOverlay: View {
         !visibleRemoteSuggestions.isEmpty && !isShowingClipboard
     }
 
+    private var isSearchingTabs: Bool { activeProvider?.isTabs == true }
+
+    /// Behind the Tabs chip the rows show even with no match, to say so.
+    private var showsPageRows: Bool {
+        guard pageQuery != nil, !isShowingClipboard else { return false }
+        return !pageMatches.isEmpty || isSearchingTabs
+    }
+
+    /// What to look for among your pages, or nil when they're not offered.
+    private var pageQuery: PageQuery? {
+        guard isPresented, providerFilter == nil else { return nil }
+        // Incognito from the normal tabs: your normal pages stay out of it.
+        if isIncognito, !isInIncognitoWindow { return nil }
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isSearchingTabs { return PageQuery(text: query, limit: 6, siteHost: nil, showsAll: true) }
+        // Like suggestions, only once you type: not for the address being edited.
+        guard hasEditedText, query.count >= PageSearch.minimumQueryLength else { return nil }
+        let site = activeProvider.map(\.domain).flatMap { $0.isEmpty ? nil : $0 }
+        return PageQuery(text: query, limit: 2, siteHost: site, showsAll: false)
+    }
+
+    private struct PageQuery: Equatable {
+        let text: String
+        let limit: Int
+        let siteHost: String?
+        let showsAll: Bool
+    }
+
+    /// Best match nearest the field, like the suggestions below them.
+    private var pageRows: some View {
+        VStack(spacing: 0) {
+            // Said only once your pages are read, so it never flashes up first.
+            if pageMatches.isEmpty, pageCandidates != nil {
+                Text(text.isEmpty ? "No tabs or History yet" : "No matching tabs or History")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(.leading, 62)
+            }
+            ForEach(pageMatches.reversed()) { match in
+                Button {
+                    openPage(match)
+                } label: {
+                    PageSuggestionRow(match: match)
+                }
+                .accessibilityLabel(PageSuggestionRow.accessibilityLabel(for: match))
+                .padding(.leading, 22)
+                .padding(.trailing, 16)
+            }
+        }
+        .padding(.vertical, 4)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("search-page-suggestions")
+    }
+
+    private func openPage(_ match: PageSearch.Match) {
+        isFocused = false
+        onOpenPage(match)
+    }
+
+    /// Search sites to type into, then the Tabs chip.
+    private var typingProviders: [SearchProvider] { settings.searchProviders + [.tabs] }
+
     /// What sits above every layout: clipboard history, other sites, the
     /// paste permission prompt and a calculation's answer.
     @ViewBuilder private var extras: some View {
@@ -224,6 +327,10 @@ struct SearchOverlay: View {
         VStack(spacing: 10) {
             if providerFilter == nil { extras }
             VStack(spacing: 0) {
+                if showsPageRows {
+                    pageRows
+                    Divider().padding(.horizontal, 16)
+                }
                 if showsRemoteSuggestions {
                     suggestionRows
                     Divider().padding(.horizontal, 16)
@@ -258,6 +365,9 @@ struct SearchOverlay: View {
     private var floatingLayout: some View {
         VStack(spacing: 6) {
             if providerFilter == nil { extras }
+            if showsPageRows {
+                pageRows
+            }
             if showsRemoteSuggestions {
                 suggestionRows
             }
@@ -363,9 +473,11 @@ struct SearchOverlay: View {
         )
     }
 
+    /// The answer for what's typed, or the last one while the next loads.
     private var visibleRemoteSuggestions: [String] {
         guard let request = remoteSuggestionRequest,
-              request == completedSuggestionRequest else { return [] }
+              let completed = completedSuggestionRequest,
+              request.continues(completed) else { return [] }
         return remoteSuggestions
     }
 
@@ -395,7 +507,7 @@ struct SearchOverlay: View {
     /// Converts a complete shortcut plus whitespace into a chip, retaining the query and original token.
     private func activateShortcutIfNeeded() {
         guard activeProvider == nil, !suppressActivation,
-              let match = SearchProvider.activation(for: text, in: settings.searchProviders) else { return }
+              let match = SearchProvider.activation(for: text, in: typingProviders) else { return }
         activeProvider = match.provider
         typedShortcut = String(text.drop(while: \.isWhitespace).prefix(while: { !$0.isWhitespace }))
         text = match.query
@@ -417,7 +529,7 @@ struct SearchOverlay: View {
 
     private var suggestedProvider: SearchProvider? {
         guard activeProvider == nil else { return nil }
-        return SearchProvider.bestSuggestion(for: text, in: settings.searchProviders)
+        return SearchProvider.bestSuggestion(for: text, in: typingProviders)
     }
 
     private var needsPastePermission: Bool {
@@ -438,7 +550,7 @@ struct SearchOverlay: View {
     /// Every site the first word could mean, best first.
     private var allSuggestions: [SearchProvider] {
         guard activeProvider == nil else { return [] }
-        return SearchProvider.suggestions(for: text, in: settings.searchProviders)
+        return SearchProvider.suggestions(for: text, in: typingProviders)
     }
 
     private var otherSuggestions: [SearchProvider] { Array(allSuggestions.dropFirst()) }
@@ -597,7 +709,7 @@ struct SearchOverlay: View {
     }
 
     private var pickerMatches: [SearchProvider] {
-        SearchProvider.pickerMatches(for: providerFilter ?? "", in: settings.searchProviders)
+        SearchProvider.pickerMatches(for: providerFilter ?? "", in: typingProviders)
     }
 
     private var providerList: some View {
@@ -671,7 +783,7 @@ struct SearchOverlay: View {
 
     private var queryField: some View {
         let placeholder = providerFilter != nil ? "Filter search providers"
-            : activeProvider.map { "Search \($0.name)" } ?? "Search or enter address"
+            : activeProvider.map { $0.isTabs ? "Find a tab or page" : "Search \($0.name)" } ?? "Search or enter address"
         // Late keyboard callbacks from the picker must never edit the saved query.
         let input = providerFilter == nil ? $text : Binding<String>(
             get: { providerFilter ?? "" },
@@ -780,6 +892,11 @@ struct SearchOverlay: View {
     private func submit() {
         if providerFilter != nil {
             if let provider = pickerMatches.first { finishPicking(provider) }
+            return
+        }
+        // Behind the Tabs chip, Return opens the best match.
+        if isSearchingTabs {
+            if let best = pageMatches.first { openPage(best) }
             return
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

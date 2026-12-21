@@ -211,3 +211,15 @@ struct SearchSubmission {
         return Self(text: query, url: url, providerID: provider.id)
     }
 }
+
+extension SearchProvider {
+    /// The Tabs chip: finds your own open tabs, closed tabs and History
+    /// instead of searching a site. It isn't one of the search sites in
+    /// Settings, and comes after them, so a site given the same shortcut wins.
+    static let tabs = SearchProvider(
+        id: "orca-tabs", name: "Tabs", shortcuts: ["tabs"], template: "",
+        icon: .symbol("square.on.square"), color: .custom("#636366")
+    )
+
+    var isTabs: Bool { id == Self.tabs.id }
+}

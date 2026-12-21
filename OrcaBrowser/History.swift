@@ -215,6 +215,26 @@ final class HistoryStore {
         scheduleSave()
     }
 
+    /// The pages visited most recently, for finding them again from search.
+    /// Entries waiting to be deleted are left out.
+    func recentPages(limit: Int) -> [PageSearch.Page] {
+        var descriptor = FetchDescriptor<HistoryEntry>(sortBy: [SortDescriptor(\.lastVisited, order: .reverse)])
+        descriptor.fetchLimit = limit
+        let entries = (try? context.fetch(descriptor)) ?? []
+        return entries.compactMap { entry in
+            guard !hiddenIDs.contains(entry.persistentModelID), let url = entry.url else { return nil }
+            return PageSearch.Page(source: .history, url: url, title: entry.title,
+                                   date: entry.lastVisited, visits: entry.visitCount)
+        }
+    }
+
+    /// The site's saved icon, if a page of it was visited.
+    func iconData(forHost host: String) -> Data? {
+        var descriptor = FetchDescriptor<HistoryIcon>(predicate: #Predicate { $0.host == host })
+        descriptor.fetchLimit = 1
+        return (try? context.fetch(descriptor))?.first?.data
+    }
+
     /// Takes entries out of the list now; they're deleted for good once the
     /// undo window passes, History closes, or the app is put away.
     func hide(ids: Set<PersistentIdentifier>) {
