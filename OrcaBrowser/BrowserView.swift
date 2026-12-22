@@ -802,7 +802,7 @@ struct BrowserView: View {
 
             ZStack {
                 if let tab = barTab, let wayBack = tab.wayBack {
-                    WayBackButton(time: wayBack.time) { tab.goBack() }
+                    WayBackButton(time: wayBack.time) { tab.undoJump() }
                         .transition(.opacity)
                 }
             }

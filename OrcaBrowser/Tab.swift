@@ -823,7 +823,7 @@ final class Tab: Identifiable {
         if !playback.isSite { jumped(from: from, to: to, embedID: currentEmbed?.id) }
     }
 
-    func goBack() {
+    func undoJump() {
         guard let wayBack else { return }
         wayBackTask?.cancel()
         self.wayBack = nil
