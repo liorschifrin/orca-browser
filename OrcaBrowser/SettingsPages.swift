@@ -108,8 +108,8 @@ struct BlockingSettingsPage: View {
                            help: "Opens the article in archive.ph, often without the paywall. The site menu offers it on every page.")
         }
         SettingsGroup {
-            SettingsToggle("Video controls on other sites", isOn: $settings.showsSiteVideoBar,
-                           help: "Play, skip, speed, picture in picture and fullscreen above the bottom bar once a video plays with sound or you tap it. X and Reddit also get a scrubber, sound and repeat, and SoundCloud a scrubber. Videos with subtitles get a captions button. Switching tabs or leaving the app pauses them, unless they're in picture in picture.")
+            SettingsToggle("Video and audio controls on other sites", isOn: $settings.showsSiteVideoBar,
+                           help: "Play, skip, speed, picture in picture and fullscreen above the bottom bar once a video plays with sound or you tap it. X and Reddit also get a scrubber, sound and repeat, and audio players and SoundCloud a scrubber. Videos with subtitles get a captions button. Switching tabs or leaving the app pauses videos, unless they're in picture in picture. Audio keeps playing.")
         }
     }
 }
