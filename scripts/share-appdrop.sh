@@ -9,6 +9,8 @@
 #                                         itself while AppDrop's VPN is on.
 #
 # Other options:
+#   --preview        build "Orca Preview", an app of its own that installs beside the regular one.
+#                    The AppDrop GitHub workflow uses this to try a branch without a Mac.
 #   --new-link       with --upload: make a separate link instead of updating one
 #   --label "words"  name shown on the link, to tell builds apart (default: the branch name)
 #
@@ -16,7 +18,8 @@
 # own Apple Account, so no certificate of yours is used. It has no test slot or
 # build stamp, and doesn't touch the slots or anything on your phone.
 #
-# The link's private update key is kept by the AppDrop CLI in ~/.appdrop.
+# The link's private update key is kept by the AppDrop CLI in ~/.appdrop. Where there's none, as on
+# GitHub, set APPDROP_UPDATE_LINK to a link's private update link (.../manage#...) to update it.
 
 set -euo pipefail
 
@@ -28,11 +31,13 @@ ORIGIN="${ORIGIN%/}"
 
 upload=0
 new_link=0
+preview=0
 label=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --upload) upload=1 ;;
         --new-link) new_link=1 ;;
+        --preview) preview=1 ;;
         --label) label="${2:-}"; shift
             # Without this, "--label --new-link" would update a link instead of making one.
             if [[ -z "$label" || "$label" == -* ]]; then echo "--label needs a value." >&2; exit 2; fi ;;
@@ -71,13 +76,20 @@ rm -rf "$ipa" "$out/Payload" "$app"
 
 # AppDrop refuses an update that reuses a build number, so use the time.
 build_number="$(date +%s)"
+settings=("CURRENT_PROJECT_VERSION=$build_number")
+if [[ $preview -eq 1 ]]; then
+    BUNDLE_ID="$BUNDLE_ID.preview"
+    settings+=("INFOPLIST_KEY_CFBundleDisplayName=Orca Preview" "ORCA_BUILD_SLOT=preview"
+               "ORCA_BUILD_COMMIT=$commit" "ORCA_BUILD_LABEL=$label" "ORCA_BUILD_ID=$build_number")
+fi
+settings+=("PRODUCT_BUNDLE_IDENTIFIER=$BUNDLE_ID")
 echo "Building $label @ $commit (Release, build $build_number)..." >&2
 if ! xcodebuild build \
     -project OrcaBrowser.xcodeproj -scheme OrcaBrowser -configuration Release \
     -destination 'generic/platform=iOS' -derivedDataPath "$out/DerivedData" \
     -skipPackagePluginValidation -onlyUsePackageVersionsFromResolvedFile \
     CODE_SIGNING_ALLOWED=NO \
-    "PRODUCT_BUNDLE_IDENTIFIER=$BUNDLE_ID" "CURRENT_PROJECT_VERSION=$build_number" \
+    "${settings[@]}" \
     >"$log" 2>&1; then
     grep -E '(^|[[:space:]])error:' "$log" >&2 || tail -20 "$log" >&2
     echo "Build failed; full log: $log" >&2
@@ -107,7 +119,15 @@ fi
 
 args=("$ipa" --label "$label" --origin "$ORIGIN")
 drops="${APPDROP_HOME:-$HOME/.appdrop}/drops.json"
-if [[ $new_link -eq 0 && -f "$drops" ]]; then
+if [[ $new_link -eq 0 && -n "${APPDROP_UPDATE_LINK:-}" ]]; then
+    # The CLI sends the key to the link's server. Never print the link: it holds the key.
+    if [[ "$APPDROP_UPDATE_LINK" != "$ORIGIN/d/"*"/manage#"* ]]; then
+        echo "APPDROP_UPDATE_LINK isn't an update link ($ORIGIN/d/.../manage#...). Not uploaded." >&2
+        exit 1
+    fi
+    echo "Updating ${APPDROP_UPDATE_LINK%%/manage#*}" >&2
+    args+=(--update "$APPDROP_UPDATE_LINK")
+elif [[ $new_link -eq 0 && -f "$drops" ]]; then
     # Only a plain share link on this server: the CLI sends the link's private
     # key to ORIGIN, and an update link would print that key here.
     link="$(jq -r --arg id "$BUNDLE_ID" --arg base "$ORIGIN/d/" \

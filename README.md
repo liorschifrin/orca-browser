@@ -47,6 +47,12 @@ Note: the ad-blocking rules use AdGuard's SafariConverterLib, which is GPL-3.0 l
 
 `scripts/share-appdrop.sh` packages the current checkout as an unsigned Release `.ipa`. Add `--upload` to publish it on [AppDrop](https://docs.appdrop.app), which gives you a link other people can install from with their own Apple Account (iOS 27 required). Later uploads update the newest link made from the same Mac.
 
+### Without a Mac
+
+The `AppDrop preview` GitHub Actions workflow does this for a pull request: add the `appdrop` label, and every push to it builds **Orca Preview** and uploads it. The link is in the run's summary. It's an app of its own, so it sits beside the regular Orca and the test slots. The label only works on branches in this repo, not on forks. Once the workflow is on `main` it can also be started from the Actions tab.
+
+Anyone with the link can install the app, and runs are public. Without the setup below, each build makes a new link. To keep one link that updates, get a link's private update link (`.../manage#...`) from AppDrop and save it as the repository secret `APPDROP_UPDATE_LINK`. It must be a link to an Orca Preview build.
+
 ## Tests and CI
 
 The `Tests` GitHub Actions workflow runs `OrcaBrowserTests` on an iOS simulator for every pull request and push to `main`. It can also be started manually from the Actions tab. It uses the standard `xcode-27` runner with Xcode 27.2; no Apple signing certificates or repository secrets are required. New pushes cancel older runs for the same PR or branch. Failed runs retain the build log and Xcode result bundle for three days.
