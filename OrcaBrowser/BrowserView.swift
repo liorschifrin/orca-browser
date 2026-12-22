@@ -664,6 +664,21 @@ struct BrowserView: View {
         withAnimation(.spring(duration: 0.35, bounce: 0)) { store.swapSplit() }
     }
 
+    /// Closes one page of the split for good: the divider slides over it,
+    /// then the other page has the screen. Undo, in the tab switcher,
+    /// brings it back into the split.
+    private func closeSplitPage(_ id: Tab.ID, in area: CGRect) {
+        guard let split = store.visibleSplit, split.contains(id),
+              let closing = store.tabs.first(where: { $0.id == id }) else { return }
+        draggedTopHeight = splitLayout(split, in: area).topHeight
+        withAnimation(.easeOut(duration: 0.2)) {
+            draggedTopHeight = id == split.top ? 0 : area.height
+        } completion: {
+            store.close(closing)
+            draggedTopHeight = nil
+        }
+    }
+
     /// A held link's page, which takes over the tab's search text.
     private func takePeek(of tab: Tab) -> Tab? {
         guard let page = tab.takePeek() else { return nil }
@@ -696,6 +711,20 @@ struct BrowserView: View {
         ]
     }
 
+    /// The divider's menu also closes either page, each at its own end.
+    private var dividerMenu: [HoldMenuItem] {
+        guard let split = store.visibleSplit else { return splitMenu }
+        return [
+            HoldMenuItem(title: "Close Top Tab", icon: "xmark", isDestructive: true) {
+                closeSplitPage(split.top, in: lastArea)
+            }
+        ] + splitMenu + [
+            HoldMenuItem(title: "Close Bottom Tab", icon: "xmark", isDestructive: true) {
+                closeSplitPage(split.bottom, in: lastArea)
+            }
+        ]
+    }
+
     /// The divider, the outline of the page the bar is about, and the pages
     /// that can't show themselves yet.
     @ViewBuilder
@@ -711,7 +740,7 @@ struct BrowserView: View {
             .accessibilityHidden(true)
         SplitDivider(
             isDragging: isDraggingDivider,
-            menuItems: { splitMenu },
+            menuItems: { dividerMenu },
             onDrag: { dividerDragged($0, in: area) },
             onDragEnd: { dividerReleased($0, in: area) },
             onDragCancel: dividerCancelled
