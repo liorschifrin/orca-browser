@@ -251,7 +251,7 @@ struct TabCard: View, Equatable {
             size: CGSize(width: screenSize.width,
                          height: max(1, screenSize.height - topInset - safeBottomInset)),
             bottomInset: barHeight,
-            actions: PeekAction.available(for: peek.tab.url ?? peek.url)
+            rows: PeekAction.rows(for: peek.tab.url ?? peek.url)
         )
 
         return ZStack(alignment: .topLeading) {

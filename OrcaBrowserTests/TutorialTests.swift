@@ -100,9 +100,15 @@ struct TutorialTests {
         #expect(tutorial.stage == .more)
     }
 
+    @Test func peekSharesTheLastRowWhenSplitIsAvailable() {
+        let url = URL(string: "https://example.com")!
+        #expect(PeekAction.rows(for: url) == [[.newTab], [.backgroundTab], [.copyLink, .split]])
+        #expect(PeekAction.rows(for: url, allowsSplit: false) == [[.newTab], [.backgroundTab], [.copyLink]])
+    }
+
     @Test func addToPlayIsOfferedOnlyWhenOn() {
         let video = URL(string: "https://m.youtube.com/watch?v=abc")!
-        #expect(PeekAction.available(for: video, allowsAddToPlay: true).contains(.addToPlay))
-        #expect(!PeekAction.available(for: video, allowsAddToPlay: false).contains(.addToPlay))
+        #expect(PeekAction.rows(for: video, allowsAddToPlay: true).contains([.addToPlay]))
+        #expect(!PeekAction.rows(for: video, allowsAddToPlay: false).contains([.addToPlay]))
     }
 }
