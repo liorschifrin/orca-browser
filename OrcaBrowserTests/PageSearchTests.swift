@@ -96,6 +96,12 @@ final class PageSearchTests: XCTestCase {
         XCTAssertEqual(matches.map(\.source), [.open])
     }
 
+    func testAnotherPortIsAnotherSite() {
+        func key(_ address: String) -> String { PageSearch.dedupeKey(for: URL(string: address)!) }
+        XCTAssertNotEqual(key("http://localhost:3000/dashboard"), key("http://localhost:8080/dashboard"))
+        XCTAssertEqual(key("https://example.com:443/a"), key("http://example.com/a"))
+    }
+
     func testOpenTabsComeFirstAndRecentClosedTabsBeatOneOffHistory() {
         let pages = [
             page(.history, "https://h.com/", "Ramen history", hoursAgo: 1),

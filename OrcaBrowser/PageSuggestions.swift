@@ -4,10 +4,10 @@ extension BrowserStore {
     /// Your pages that search can offer: open tabs other than the one on
     /// screen, then (outside the incognito window) the archive and History.
     /// Search results pages are left out of the archive and History.
-    func searchablePages(providers: [SearchProvider]) -> [PageSearch.Page] {
+    func searchablePages(providers: [SearchProvider]) async -> [PageSearch.Page] {
         let onScreen = Set(visibleTabs.map(\.id))
         let here = Set(visibleTabs.compactMap { $0.url.map(PageSearch.dedupeKey) })
-        func isOffered(_ url: URL) -> Bool {
+        @Sendable nonisolated func isOffered(_ url: URL) -> Bool {
             PageSearch.isOffered(url) && !here.contains(PageSearch.dedupeKey(for: url))
         }
         var pages = tabs.compactMap { tab -> PageSearch.Page? in
@@ -18,7 +18,7 @@ extension BrowserStore {
         }
         guard space == .normal else { return pages }
         let searchPages = Set(providers.compactMap { PageSearch.searchPageKey(forSample: $0.url(for: "query")) })
-        func isWanted(_ url: URL) -> Bool {
+        @Sendable nonisolated func isWanted(_ url: URL) -> Bool {
             isOffered(url) && !PageSearch.isSearchResultsPage(url, searchPages: searchPages)
         }
         pages += archivedTabs.compactMap { entry in
@@ -26,8 +26,7 @@ extension BrowserStore {
             return PageSearch.Page(source: .closed, tabID: entry.id, url: url, title: entry.tab.title,
                                    date: entry.archivedAt, wasArchived: entry.reason == .inactive)
         }
-        pages += HistoryStore.shared.recentPages(limit: 3_000).filter { isWanted($0.url) }
-        return pages
+        return await pages + HistoryStore.shared.pages(where: isWanted)
     }
 }
 

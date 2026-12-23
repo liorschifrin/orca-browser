@@ -17,7 +17,7 @@ struct SearchOverlay: View {
     var isInIncognitoWindow = false
     @Binding var isIncognito: Bool
     /// Your open tabs, closed tabs and History, read when first needed.
-    var pageSource: () -> [PageSearch.Page] = { [] }
+    var pageSource: () async -> [PageSearch.Page] = { [] }
     /// Right after launch the tabs are still being read from disk.
     var isLoadingPages = false
     let onAppend: () -> Void
@@ -55,8 +55,11 @@ struct SearchOverlay: View {
     /// Picking a site should not send the retained query to its suggestions endpoint.
     @State private var waitingForProviderEdit = false
     @State private var isShowingClipboard = false
-    /// Your pages, ready to match; read once each time search opens.
-    @State private var pageCandidates: [PageSearch.Candidate]?
+    /// Your pages, ready to match; read once each time search opens, however
+    /// much is typed meanwhile.
+    @State private var pageLoad: Task<[PageSearch.Candidate], Never>?
+    /// `pageMatches` is the answer to a search, even if it's empty.
+    @State private var hasSearchedPages = false
     /// Every match, best first (newest first in the Tabs list); only the first few show above the suggestions.
     @State private var pageMatches: [PageSearch.Match] = []
     /// Counts changes made from a page's menu, so the pages are read again.
@@ -158,21 +161,28 @@ struct SearchOverlay: View {
         .task(id: pageQuery) {
             guard let query = pageQuery else {
                 pageMatches = []
+                hasSearchedPages = false
                 return
             }
-            if pageCandidates == nil {
-                let pages = pageSource()
-                let candidates = await Task.detached(priority: .userInitiated) {
+            let load = pageLoad ?? Task {
+                let pages = await pageSource()
+                return await Task.detached(priority: .userInitiated) {
                     pages.map(PageSearch.Candidate.init)
                 }.value
-                guard !Task.isCancelled else { return }
-                pageCandidates = candidates
             }
-            guard let candidates = pageCandidates else { return }
-            pageMatches = PageSearch.matches(
-                for: query.text, in: candidates,
-                siteHost: query.siteHost, isTabsList: query.isTabsList
-            )
+            pageLoad = load
+            let candidates = await load.value
+            guard !Task.isCancelled else { return }
+            let matches = await Task.detached(priority: .userInitiated) {
+                PageSearch.matches(
+                    for: query.text, in: candidates,
+                    siteHost: query.siteHost, isTabsList: query.isTabsList
+                )
+            }.value
+            // A newer query took over and shows its own.
+            guard !Task.isCancelled else { return }
+            pageMatches = matches
+            hasSearchedPages = true
         }
         .onChange(of: isLoadingPages) { pagesChanged() }
         // Typing on goes back to the newest match; closing a tab from
@@ -202,8 +212,9 @@ struct SearchOverlay: View {
         }
         .onChange(of: isPresented) { _, nowPresented in
             // Tabs and History may have changed since search was last open.
-            pageCandidates = nil
+            pageLoad = nil
             pageMatches = []
+            hasSearchedPages = false
             PageIcons.forget()
             if nowPresented {
                 resetInput()
@@ -277,7 +288,7 @@ struct SearchOverlay: View {
         return PageQuery(text: query, siteHost: site, isTabsList: false, changes: pageChanges)
     }
 
-    private struct PageQuery: Equatable {
+    nonisolated private struct PageQuery: Equatable {
         let text: String
         let siteHost: String?
         let isTabsList: Bool
@@ -315,7 +326,7 @@ struct SearchOverlay: View {
     private var fewPageRows: some View {
         VStack(spacing: 0) {
             // Said only once your pages are read, so it never flashes up first.
-            if pageMatches.isEmpty, pageCandidates != nil, !isLoadingPages {
+            if pageMatches.isEmpty, hasSearchedPages, !isLoadingPages {
                 Text(text.isEmpty ? "No tabs or History yet" : "No matching tabs or History")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -381,7 +392,7 @@ struct SearchOverlay: View {
 
     /// A tab was closed, a page removed, or the saved tabs arrived: read them again.
     private func pagesChanged() {
-        pageCandidates = nil
+        pageLoad = nil
         pageChanges += 1
     }
 

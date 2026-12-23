@@ -189,7 +189,7 @@ struct BrowserView: View {
                 showsIncognitoToggle: editingURL == nil && !searchOpensInSplit,
                 isInIncognitoWindow: store.space == .incognito,
                 isIncognito: $searchIsIncognito,
-                pageSource: { store.searchablePages(providers: AppSettings.shared.searchProviders) },
+                pageSource: { await store.searchablePages(providers: AppSettings.shared.searchProviders) },
                 isLoadingPages: store.isRestoringSession,
                 onAppend: {
                     replaceGoogleSearchOnSubmit = searchOpenedFromGoogle
@@ -1161,14 +1161,15 @@ struct BrowserView: View {
         case .closed:
             guard let entry = store.archivedTabs.first(where: { $0.id == match.tabID }) else { break }
             closeSearch()
-            do {
-                try store.restoreArchived(entry, inBackground: false)
+            try? store.restoreArchived(entry, inBackground: false)
+            // It can be back even after an error, when only the archive's own
+            // list couldn't be saved.
+            if store.selectedTab?.id == entry.id {
                 if let splitsWith { store.pairWithCurrent(splitsWith) }
                 closeSwitcher()
                 return
-            } catch {
-                // Its saved files are gone: open the address instead.
             }
+            // Its saved files are gone: open the address instead.
         case .history:
             break
         }

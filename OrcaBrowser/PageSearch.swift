@@ -190,11 +190,12 @@ nonisolated enum PageSearch {
     }
 
     /// The same page whether reached over http or https, with or without
-    /// "www.", a trailing slash or a #section.
+    /// "www.", a trailing slash or a #section. Another port is another site.
     static func dedupeKey(for url: URL) -> String {
         var path = url.path()
         while path.hasSuffix("/") { path.removeLast() }
-        return site(of: url) + path + (url.query().map { "?" + $0 } ?? "")
+        let port = url.port.flatMap { $0 == 80 || $0 == 443 ? nil : ":\($0)" } ?? ""
+        return site(of: url) + port + path + (url.query().map { "?" + $0 } ?? "")
     }
 
     // MARK: - Which pages to offer
