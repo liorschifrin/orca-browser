@@ -73,7 +73,7 @@ nonisolated enum PageSearch {
     /// - Parameters:
     ///   - siteHost: Only pages on this site (a site chip is showing).
     ///   - showsAllWhenEmpty: Nothing typed lists everything, newest first (the Tabs chip).
-    static func matches(for query: String, in candidates: [Candidate], limit: Int,
+    static func matches(for query: String, in candidates: [Candidate], limit: Int = .max,
                         siteHost: String? = nil, showsAllWhenEmpty: Bool = false,
                         now: Date = .now) -> [Match] {
         let folded = fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -174,7 +174,7 @@ nonisolated enum PageSearch {
         stripWWW(url.host()?.lowercased() ?? "")
     }
 
-    private static func stripWWW(_ host: String) -> String {
+    static func stripWWW(_ host: String) -> String {
         host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
 

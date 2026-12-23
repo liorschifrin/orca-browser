@@ -228,6 +228,18 @@ final class HistoryStore {
         }
     }
 
+    /// Removes a page from History, under every address that counts as the
+    /// same page in search. Undoable from History for a few seconds.
+    func hidePage(at url: URL) {
+        guard let (_, host) = Self.key(for: url) else { return }
+        let page = PageSearch.dedupeKey(for: url)
+        let descriptor = FetchDescriptor<HistoryEntry>(predicate: #Predicate { $0.host == host })
+        let entries = ((try? context.fetch(descriptor)) ?? []).filter { entry in
+            entry.url.map(PageSearch.dedupeKey) == page
+        }
+        hide(ids: Set(entries.map(\.persistentModelID)))
+    }
+
     /// The site's saved icon, if a page of it was visited.
     func iconData(forHost host: String) -> Data? {
         var descriptor = FetchDescriptor<HistoryIcon>(predicate: #Predicate { $0.host == host })

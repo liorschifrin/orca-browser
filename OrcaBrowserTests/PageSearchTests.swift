@@ -61,6 +61,21 @@ final class PageSearchTests: XCTestCase {
         XCTAssertEqual(titles("", pages), [])
     }
 
+    func testEveryMatchIsFoundWithoutALimit() {
+        let pages = (1...60).map { page(.open, "https://example.com/\($0)", "Ramen \($0)") }
+        XCTAssertEqual(PageSearch.matches(for: "ramen", in: pages, now: now).count, 60)
+    }
+
+    /// "More in Tabs" turns a site's chip into a word of the search.
+    func testASitesAddressAsAWordKeepsTheSearchOnThatSite() {
+        let pages = [
+            page(.open, "https://www.youtube.com/watch?v=1", "Lofi beats"),
+            page(.open, "https://music.youtube.com/watch?v=2", "Lofi radio"),
+            page(.open, "https://example.com/lofi", "Lofi blog"),
+        ]
+        XCTAssertEqual(Set(titles("youtube.com lofi", pages, showsAll: true)), ["Lofi beats", "Lofi radio"])
+    }
+
     func testOpenBeatsClosedBeatsHistoryForTheSamePage() {
         let pages = [
             page(.history, "http://example.com/guide#intro", "Guide", visits: 40),

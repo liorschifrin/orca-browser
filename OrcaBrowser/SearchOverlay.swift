@@ -18,10 +18,15 @@ struct SearchOverlay: View {
     @Binding var isIncognito: Bool
     /// Your open tabs, closed tabs and History, read when first needed.
     var pageSource: () -> [PageSearch.Page] = { [] }
+    /// Right after launch the tabs are still being read from disk.
+    var isLoadingPages = false
     let onAppend: () -> Void
     let onSubmit: (SearchSubmission) -> Void
     /// One of your pages was picked: switch to it, reopen it, or open it.
     var onOpenPage: (PageSearch.Match) -> Void = { _ in }
+    /// What holding one of your pages offers. The second argument is called
+    /// once a choice has changed which pages there are.
+    var pageMenu: (PageSearch.Match, @escaping () -> Void) -> [HoldMenuItem] = { _, _ in [] }
     let onDismiss: () -> Void
 
     /// What's typed after the chip (or all of it when there is no chip).
@@ -52,7 +57,14 @@ struct SearchOverlay: View {
     @State private var isShowingClipboard = false
     /// Your pages, ready to match; read once each time search opens.
     @State private var pageCandidates: [PageSearch.Candidate]?
+    /// Every match, best first; only the first few show above the suggestions.
     @State private var pageMatches: [PageSearch.Match] = []
+    /// Counts changes made from a page's menu, so the pages are read again.
+    @State private var pageChanges = 0
+    /// The Tabs list, which starts at its best match, by the field.
+    @State private var pageScroll = ScrollPosition(edge: .bottom)
+    /// What was typed when the list was last put back at its best match.
+    @State private var scrolledPageText = ""
     /// A calculation, conversion or time answer for the typed text, if any.
     @State private var answer: SmartSearchAnswer.Answer?
     private let clipboardCache = ClipboardCache.shared
@@ -158,9 +170,17 @@ struct SearchOverlay: View {
             }
             guard let candidates = pageCandidates else { return }
             pageMatches = PageSearch.matches(
-                for: query.text, in: candidates, limit: query.limit,
+                for: query.text, in: candidates,
                 siteHost: query.siteHost, showsAllWhenEmpty: query.showsAll
             )
+        }
+        .onChange(of: isLoadingPages) { pagesChanged() }
+        // Typing on brings the new best match into view; closing a tab from
+        // the list leaves it where it was scrolled to.
+        .onChange(of: pageMatches) { _, _ in
+            guard scrolledPageText != text else { return }
+            scrolledPageText = text
+            pageScroll.scrollTo(edge: .bottom)
         }
         .onAppear {
             // Presented at launch: grab the keyboard right away.
@@ -250,44 +270,119 @@ struct SearchOverlay: View {
         // Incognito from the normal tabs: your normal pages stay out of it.
         if isIncognito, !isInIncognitoWindow { return nil }
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if isSearchingTabs { return PageQuery(text: query, limit: 6, siteHost: nil, showsAll: true) }
+        if isSearchingTabs { return PageQuery(text: query, siteHost: nil, showsAll: true, changes: pageChanges) }
         // Like suggestions, only once you type: not for the address being edited.
         guard hasEditedText, query.count >= PageSearch.minimumQueryLength else { return nil }
         let site = activeProvider.map(\.domain).flatMap { $0.isEmpty ? nil : $0 }
-        return PageQuery(text: query, limit: 2, siteHost: site, showsAll: false)
+        return PageQuery(text: query, siteHost: site, showsAll: false, changes: pageChanges)
     }
 
     private struct PageQuery: Equatable {
         let text: String
-        let limit: Int
         let siteHost: String?
         let showsAll: Bool
+        let changes: Int
     }
 
-    /// Best match nearest the field, like the suggestions below them.
-    private var pageRows: some View {
+    /// How many of your pages show above the search suggestions.
+    private static let pagesAboveSuggestions = 2
+    /// The Tabs list's height before it scrolls. The half shows there's more.
+    private static let tabsListRows = 7.5
+
+    /// Best match nearest the field, like the suggestions below them. Behind
+    /// the Tabs chip it's every match, scrolling up from the field.
+    @ViewBuilder private var pageRows: some View {
+        if isSearchingTabs, !pageMatches.isEmpty {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(pageMatches.reversed(), content: pageRow)
+                }
+            }
+            .defaultScrollAnchor(.bottom)
+            .scrollPosition($pageScroll)
+            // A short list doesn't scroll, so swiping down still closes search.
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.never)
+            // Less where there's no room for it above the keyboard.
+            .frame(maxHeight: min(Double(pageMatches.count), Self.tabsListRows) * 44)
+            .padding(.vertical, 4)
+            .accessibilityIdentifier("search-tabs-list")
+        } else {
+            fewPageRows
+        }
+    }
+
+    private var fewPageRows: some View {
         VStack(spacing: 0) {
             // Said only once your pages are read, so it never flashes up first.
-            if pageMatches.isEmpty, pageCandidates != nil {
+            if pageMatches.isEmpty, pageCandidates != nil, !isLoadingPages {
                 Text(text.isEmpty ? "No tabs or History yet" : "No matching tabs or History")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .padding(.leading, 62)
             }
-            ForEach(pageMatches.reversed()) { match in
-                Button {
-                    openPage(match)
-                } label: {
-                    PageSuggestionRow(match: match)
-                }
-                .accessibilityLabel(PageSuggestionRow.accessibilityLabel(for: match))
-                .padding(.leading, 22)
-                .padding(.trailing, 16)
+            if pageMatches.count > Self.pagesAboveSuggestions {
+                morePagesRow(count: pageMatches.count - Self.pagesAboveSuggestions)
             }
+            ForEach(pageMatches.prefix(Self.pagesAboveSuggestions).reversed(), content: pageRow)
         }
         .padding(.vertical, 4)
-        .buttonStyle(.plain)
         .accessibilityIdentifier("search-page-suggestions")
+    }
+
+    private func pageRow(_ match: PageSearch.Match) -> some View {
+        PageSuggestionRow(match: match)
+            .padding(.leading, 22)
+            .padding(.trailing, 16)
+            .contentShape(.rect)
+            // Not a button, which would keep the touch from the menu.
+            .onTapGesture { if !HoldMenu.shared.ownsTouch { openPage(match) } }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(PageSuggestionRow.accessibilityLabel(for: match))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { openPage(match) }
+            .holdMenu { pageMenu(match, pagesChanged) }
+    }
+
+    private func morePagesRow(count: Int) -> some View {
+        Button(action: showAllPages) {
+            HStack(spacing: 20) {
+                Image(systemName: "square.on.square")
+                    .font(.footnote)
+                    .frame(width: 20, height: 20)
+                Text("\(count) more in Tabs")
+                    .font(.subheadline)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows every matching tab and History page")
+        .padding(.leading, 22)
+        .padding(.trailing, 16)
+        .accessibilityIdentifier("search-more-pages")
+    }
+
+    /// Turns on the Tabs chip for what's typed. The site a chip stood for
+    /// becomes a word of the search, so the list is still about that site.
+    private func showAllPages() {
+        if let site = activeProvider?.domain, !site.isEmpty {
+            text = PageSearch.stripWWW(site) + " " + text
+        }
+        activeProvider = .tabs
+        // No word was typed for this chip, so deleting it leaves just the text.
+        typedShortcut = ""
+        isShowingOtherSuggestions = false
+        isFocused = true
+        moveCaretToEnd()
+    }
+
+    /// A tab was closed, a page removed, or the saved tabs arrived: read them again.
+    private func pagesChanged() {
+        pageCandidates = nil
+        pageChanges += 1
     }
 
     private func openPage(_ match: PageSearch.Match) {
@@ -523,7 +618,7 @@ struct SearchOverlay: View {
         typedShortcut = nil
         shouldMatchShortcut = false
         suppressActivation = !query.isEmpty
-        text = query.isEmpty ? word : word + " " + query
+        text = query.isEmpty || word.isEmpty ? word + query : word + " " + query
         selectionRequest = .caret(word.utf16.count)
     }
 

@@ -32,21 +32,23 @@ extension BrowserStore {
 }
 
 /// One of your pages offered while typing: its icon, its title, and
-/// whether it's open, was closed, or comes from History.
+/// whether it's open, was closed, or comes from History. Its greys are plain
+/// colors: `.secondary` blends with the blur behind, and vanishes while scrolling.
 struct PageSuggestionRow: View {
     let match: PageSearch.Match
     var now = Date.now
 
     var body: some View {
-        HStack(spacing: 20) {
+        HStack(spacing: 0) {
             PageIcon(host: match.site)
                 .frame(width: 20, height: 20)
+                .padding(.trailing, 20)
             Text(match.title)
                 .lineLimit(1)
-            Spacer(minLength: 8)
+            Spacer(minLength: 12)
             Text(Self.label(for: match, now: now))
                 .font(.footnote.weight(match.source == .open ? .semibold : .regular))
-                .foregroundStyle(match.source == .open ? .primary : .secondary)
+                .foregroundStyle(Color(match.source == .open ? .label : .secondaryLabel))
                 .lineLimit(1)
                 .fixedSize()
         }
@@ -98,7 +100,7 @@ private struct PageIcon: View {
             } else {
                 Image(systemName: "globe")
                     .font(.footnote)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Color(.tertiaryLabel))
             }
         }
         .task(id: host) { image = PageIcons.image(forHost: host) }

@@ -188,11 +188,13 @@ struct BrowserView: View {
                 isInIncognitoWindow: store.space == .incognito,
                 isIncognito: $searchIsIncognito,
                 pageSource: { store.searchablePages(providers: AppSettings.shared.searchProviders) },
+                isLoadingPages: store.isRestoringSession,
                 onAppend: {
                     replaceGoogleSearchOnSubmit = searchOpenedFromGoogle
                 },
                 onSubmit: submitSearch,
-                onOpenPage: openPage,
+                onOpenPage: { openPage($0) },
+                pageMenu: pageMenu,
                 onDismiss: closeSearch
             )
 
@@ -1089,10 +1091,14 @@ struct BrowserView: View {
     }
 
     private func submitSearch(_ submission: SearchSubmission) {
+        submitSearch(submission, inSplit: searchOpensInSplit)
+    }
+
+    private func submitSearch(_ submission: SearchSubmission, inSplit: Bool) {
         let isIncognito = searchIsIncognito
-        let replacing = editingURL != nil || (replaceGoogleSearchOnSubmit
-            && store.selectedTab?.isIncognito == isIncognito)
-        let splitsWith = searchOpensInSplit ? store.selectedTab : nil
+        let replacing = !inSplit && (editingURL != nil || (replaceGoogleSearchOnSubmit
+            && store.selectedTab?.isIncognito == isIncognito))
+        let splitsWith = inSplit ? store.selectedTab : nil
         closeSearch()
         tutorial.did(.search)
         Task {
@@ -1110,8 +1116,9 @@ struct BrowserView: View {
     /// One of your pages was picked in search. An open tab is switched to
     /// and a closed one reopened, each as it was; a History page opens like
     /// a typed address. Opened beside the current page, each goes there.
-    private func openPage(_ match: PageSearch.Match) {
-        let splitsWith = searchOpensInSplit ? store.selectedTab : nil
+    private func openPage(_ match: PageSearch.Match, inSplit: Bool = false) {
+        let inSplit = inSplit || searchOpensInSplit
+        let splitsWith = inSplit ? store.selectedTab : nil
         switch match.source {
         case .open:
             guard let tab = store.tabs.first(where: { $0.id == match.tabID }) else { break }
@@ -1138,7 +1145,50 @@ struct BrowserView: View {
             break
         }
         // Gone meanwhile, or from History.
-        submitSearch(SearchSubmission(text: match.url.absoluteString, url: match.url))
+        submitSearch(SearchSubmission(text: match.url.absoluteString, url: match.url), inSplit: inSplit)
+    }
+
+    /// What holding one of your pages in search offers.
+    private func pageMenu(for match: PageSearch.Match, onChange: @escaping () -> Void) -> [HoldMenuItem] {
+        var items: [HoldMenuItem] = []
+        if !searchOpensInSplit, canOpenInSplit(match) {
+            items.append(HoldMenuItem(title: PeekAction.split.title, icon: PeekAction.split.icon) { openPage(match, inSplit: true) })
+        }
+        items.append(HoldMenuItem(title: PeekAction.copyLink.title, icon: PeekAction.copyLink.icon) {
+            ClipboardCache.shared.copy(match.url)
+        })
+        switch match.source {
+        case .open:
+            items.append(HoldMenuItem(title: "Close Tab", icon: "xmark", isDestructive: true) {
+                guard let tab = store.tabs.first(where: { $0.id == match.tabID }) else { return onChange() }
+                store.close(tab)
+                // Search may be open over the switcher, which shows a copy.
+                if isSwitching { switcherReloadTrigger += 1 }
+                onChange()
+            })
+        case .closed:
+            items.append(HoldMenuItem(title: "Remove from Archive", icon: "trash", isDestructive: true) {
+                // Closed more than once, it still shows as one row: remove them all.
+                let page = PageSearch.dedupeKey(for: match.url)
+                for entry in store.archivedTabs where entry.tab.url.map(PageSearch.dedupeKey) == page {
+                    try? store.deleteArchived(entry)
+                }
+                onChange()
+            })
+        case .history:
+            items.append(HoldMenuItem(title: "Remove from History", icon: "trash", isDestructive: true) {
+                HistoryStore.shared.hidePage(at: match.url)
+                onChange()
+            })
+        }
+        return items
+    }
+
+    /// Beside a page, and never a private page beside a normal one.
+    private func canOpenInSplit(_ match: PageSearch.Match) -> Bool {
+        guard let current = store.selectedTab, !current.isBlank, current.isIncognito == searchIsIncognito else { return false }
+        guard match.source == .open else { return true }
+        return store.tabs.first { $0.id == match.tabID }.map(store.canSplit) ?? false
     }
 
     private func closeSearch() {
