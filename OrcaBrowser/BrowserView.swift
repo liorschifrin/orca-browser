@@ -172,6 +172,8 @@ struct BrowserView: View {
                 .id(peek.tab.id)
             }
 
+            DailyLimitSync(store: store, settings: settings)
+
             // Opened from the switcher's gear, which stays usable below it.
             SettingsPanel(model: settingsPanel, settings: settings, bottomInset: barHeight)
 
@@ -350,9 +352,6 @@ struct BrowserView: View {
         }
         .onChange(of: settings.speedBumpsInPage) {
             store.applySpeedBumpSettings(settings.speedBumpsInPage)
-        }
-        .onChange(of: InstagramLimits.pageSettings(settings, budget: ReelBudget.shared)) { _, new in
-            store.applyInstagramSettings(new)
         }
         .onChange(of: settings.blockRedditPrompt) {
             store.applyRedditPromptSetting(settings.blockRedditPrompt)
@@ -664,6 +663,21 @@ struct BrowserView: View {
         withAnimation(.spring(duration: 0.35, bounce: 0)) { store.swapSplit() }
     }
 
+    /// Closes one page of the split for good: the divider slides over it,
+    /// then the other page has the screen. Undo, in the tab switcher,
+    /// brings it back into the split.
+    private func closeSplitPage(_ id: Tab.ID, in area: CGRect) {
+        guard let split = store.visibleSplit, split.contains(id),
+              let closing = store.tabs.first(where: { $0.id == id }) else { return }
+        draggedTopHeight = splitLayout(split, in: area).topHeight
+        withAnimation(.easeOut(duration: 0.2)) {
+            draggedTopHeight = id == split.top ? 0 : area.height
+        } completion: {
+            store.close(closing)
+            draggedTopHeight = nil
+        }
+    }
+
     /// A held link's page, which takes over the tab's search text.
     private func takePeek(of tab: Tab) -> Tab? {
         guard let page = tab.takePeek() else { return nil }
@@ -696,6 +710,20 @@ struct BrowserView: View {
         ]
     }
 
+    /// The divider's menu also closes either page, each at its own end.
+    private var dividerMenu: [HoldMenuItem] {
+        guard let split = store.visibleSplit else { return splitMenu }
+        return [
+            HoldMenuItem(title: "Close Top Tab", icon: "xmark", isDestructive: true) {
+                closeSplitPage(split.top, in: lastArea)
+            }
+        ] + splitMenu + [
+            HoldMenuItem(title: "Close Bottom Tab", icon: "xmark", isDestructive: true) {
+                closeSplitPage(split.bottom, in: lastArea)
+            }
+        ]
+    }
+
     /// The divider, the outline of the page the bar is about, and the pages
     /// that can't show themselves yet.
     @ViewBuilder
@@ -711,7 +739,7 @@ struct BrowserView: View {
             .accessibilityHidden(true)
         SplitDivider(
             isDragging: isDraggingDivider,
-            menuItems: { splitMenu },
+            menuItems: { dividerMenu },
             onDrag: { dividerDragged($0, in: area) },
             onDragEnd: { dividerReleased($0, in: area) },
             onDragCancel: dividerCancelled
@@ -1219,4 +1247,25 @@ struct BrowserView: View {
 
 #Preview {
     BrowserView()
+}
+
+/// Sends the Instagram and X limits and counts to open pages when they
+/// change. A view of its own, so each reel or post counted updates only this,
+/// not the browser.
+private struct DailyLimitSync: View {
+    let store: BrowserStore
+    let settings: AppSettings
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            // The Incognito version changes whenever either version does.
+            .onChange(of: InstagramLimits.pageSettings(settings, budget: DailyBudget.reels, isPrivate: true)) {
+                store.applyInstagramSettings(settings)
+            }
+            .onChange(of: XPostLimit.pageSettings(settings, budget: DailyBudget.xPosts, isPrivate: true)) {
+                store.applyXPostLimit(settings)
+            }
+    }
 }

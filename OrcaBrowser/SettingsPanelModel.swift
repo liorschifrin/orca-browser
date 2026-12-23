@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The pages of the settings panel, in the order they sit along its bottom.
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case search, voice, blocking, youtube, instagram, data
+    case search, voice, blocking, youtube, instagram, x, data
 
     var id: Self { self }
 
@@ -13,6 +13,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .blocking: "Blocking"
         case .youtube: "YouTube"
         case .instagram: "Instagram"
+        case .x: "X"
         case .data: "Tabs & data"
         }
     }
@@ -27,6 +28,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         case .blocking: "shield"
         case .youtube: "play.rectangle"
         case .instagram: "camera"
+        case .x: "text.bubble"
         case .data: "square.stack.3d.up"
         }
     }
