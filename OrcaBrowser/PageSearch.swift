@@ -68,18 +68,19 @@ nonisolated enum PageSearch {
     /// Short words like "a" match too many pages to be worth showing on their own.
     static let minimumQueryLength = 2
 
-    /// The best pages for `query`, best first, each address once.
+    /// The pages that match `query`, each address once: best first, or newest
+    /// first behind the Tabs chip.
     ///
     /// - Parameters:
     ///   - siteHost: Only pages on this site (a site chip is showing).
-    ///   - showsAllWhenEmpty: Nothing typed lists everything, newest first (the Tabs chip).
+    ///   - isTabsList: The Tabs chip is on: newest first, and nothing typed lists everything.
     static func matches(for query: String, in candidates: [Candidate], limit: Int = .max,
-                        siteHost: String? = nil, showsAllWhenEmpty: Bool = false,
+                        siteHost: String? = nil, isTabsList: Bool = false,
                         now: Date = .now) -> [Match] {
         let folded = fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
         let tokens = words(in: folded)
-        if tokens.isEmpty, !(showsAllWhenEmpty && folded.isEmpty) { return [] }
-        if !tokens.isEmpty, !showsAllWhenEmpty, folded.count < minimumQueryLength { return [] }
+        if tokens.isEmpty, !(isTabsList && folded.isEmpty) { return [] }
+        if !tokens.isEmpty, !isTabsList, folded.count < minimumQueryLength { return [] }
         let site = siteHost.map { fold(stripWWW($0)) }
 
         var best: [String: Match] = [:]
@@ -101,7 +102,7 @@ nonisolated enum PageSearch {
             best[key] = match
         }
         return best.values.sorted {
-            if $0.score != $1.score { return $0.score > $1.score }
+            if !isTabsList, $0.score != $1.score { return $0.score > $1.score }
             return $0.date > $1.date
         }.prefix(limit).map { $0 }
     }

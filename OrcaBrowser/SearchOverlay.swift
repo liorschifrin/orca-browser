@@ -57,13 +57,13 @@ struct SearchOverlay: View {
     @State private var isShowingClipboard = false
     /// Your pages, ready to match; read once each time search opens.
     @State private var pageCandidates: [PageSearch.Candidate]?
-    /// Every match, best first; only the first few show above the suggestions.
+    /// Every match, best first (newest first in the Tabs list); only the first few show above the suggestions.
     @State private var pageMatches: [PageSearch.Match] = []
     /// Counts changes made from a page's menu, so the pages are read again.
     @State private var pageChanges = 0
-    /// The Tabs list, which starts at its best match, by the field.
-    @State private var pageScroll = ScrollPosition(edge: .bottom)
-    /// What was typed when the list was last put back at its best match.
+    /// The Tabs list, which starts at the top.
+    @State private var pageScroll = ScrollPosition(edge: .top)
+    /// What was typed when the list was last put back at its top.
     @State private var scrolledPageText = ""
     /// A calculation, conversion or time answer for the typed text, if any.
     @State private var answer: SmartSearchAnswer.Answer?
@@ -171,16 +171,16 @@ struct SearchOverlay: View {
             guard let candidates = pageCandidates else { return }
             pageMatches = PageSearch.matches(
                 for: query.text, in: candidates,
-                siteHost: query.siteHost, showsAllWhenEmpty: query.showsAll
+                siteHost: query.siteHost, isTabsList: query.isTabsList
             )
         }
         .onChange(of: isLoadingPages) { pagesChanged() }
-        // Typing on brings the new best match into view; closing a tab from
+        // Typing on goes back to the newest match; closing a tab from
         // the list leaves it where it was scrolled to.
         .onChange(of: pageMatches) { _, _ in
             guard scrolledPageText != text else { return }
             scrolledPageText = text
-            pageScroll.scrollTo(edge: .bottom)
+            pageScroll.scrollTo(edge: .top)
         }
         .onAppear {
             // Presented at launch: grab the keyboard right away.
@@ -270,17 +270,17 @@ struct SearchOverlay: View {
         // Incognito from the normal tabs: your normal pages stay out of it.
         if isIncognito, !isInIncognitoWindow { return nil }
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if isSearchingTabs { return PageQuery(text: query, siteHost: nil, showsAll: true, changes: pageChanges) }
+        if isSearchingTabs { return PageQuery(text: query, siteHost: nil, isTabsList: true, changes: pageChanges) }
         // Like suggestions, only once you type: not for the address being edited.
         guard hasEditedText, query.count >= PageSearch.minimumQueryLength else { return nil }
         let site = activeProvider.map(\.domain).flatMap { $0.isEmpty ? nil : $0 }
-        return PageQuery(text: query, siteHost: site, showsAll: false, changes: pageChanges)
+        return PageQuery(text: query, siteHost: site, isTabsList: false, changes: pageChanges)
     }
 
     private struct PageQuery: Equatable {
         let text: String
         let siteHost: String?
-        let showsAll: Bool
+        let isTabsList: Bool
         let changes: Int
     }
 
@@ -290,16 +290,16 @@ struct SearchOverlay: View {
     private static let tabsListRows = 7.5
 
     /// Best match nearest the field, like the suggestions below them. Behind
-    /// the Tabs chip it's every match, scrolling up from the field.
+    /// the Tabs chip it's every match, newest on top, scrolling down.
     @ViewBuilder private var pageRows: some View {
         if isSearchingTabs, !pageMatches.isEmpty {
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(pageMatches.reversed(), content: pageRow)
+                    ForEach(pageMatches, content: pageRow)
                 }
             }
-            .defaultScrollAnchor(.bottom)
             .scrollPosition($pageScroll)
+            .onAppear { pageScroll.scrollTo(edge: .top) }
             // A short list doesn't scroll, so swiping down still closes search.
             .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.never)
@@ -989,9 +989,9 @@ struct SearchOverlay: View {
             if let provider = pickerMatches.first { finishPicking(provider) }
             return
         }
-        // Behind the Tabs chip, Return opens the best match.
+        // Behind the Tabs chip, Return opens the top one.
         if isSearchingTabs {
-            if let best = pageMatches.first { openPage(best) }
+            if let top = pageMatches.first { openPage(top) }
             return
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

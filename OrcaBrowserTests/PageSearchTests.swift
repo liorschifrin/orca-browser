@@ -15,7 +15,7 @@ final class PageSearchTests: XCTestCase {
     private func titles(_ query: String, _ candidates: [PageSearch.Candidate], limit: Int = 5,
                         siteHost: String? = nil, showsAll: Bool = false) -> [String] {
         PageSearch.matches(for: query, in: candidates, limit: limit, siteHost: siteHost,
-                           showsAllWhenEmpty: showsAll, now: now).map(\.title)
+                           isTabsList: showsAll, now: now).map(\.title)
     }
 
     func testWordsMatchInAnyOrderFromTheTitleOrSite() {
@@ -64,6 +64,16 @@ final class PageSearchTests: XCTestCase {
     func testEveryMatchIsFoundWithoutALimit() {
         let pages = (1...60).map { page(.open, "https://example.com/\($0)", "Ramen \($0)") }
         XCTAssertEqual(PageSearch.matches(for: "ramen", in: pages, now: now).count, 60)
+    }
+
+    func testTheTabsListIsNewestFirstWhateverTheKind() {
+        let pages = [
+            page(.open, "https://a.com/", "Ramen open", hoursAgo: 50),
+            page(.history, "https://b.com/", "Ramen history", hoursAgo: 3),
+            page(.closed, "https://c.com/", "Best ramen closed", hoursAgo: 1),
+        ]
+        XCTAssertEqual(titles("ramen", pages, showsAll: true), ["Best ramen closed", "Ramen history", "Ramen open"])
+        XCTAssertEqual(titles("ramen", pages).first, "Ramen open")
     }
 
     /// "More in Tabs" turns a site's chip into a word of the search.
