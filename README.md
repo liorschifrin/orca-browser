@@ -14,6 +14,7 @@ A fast, gesture-driven web browser for iPhone, built with SwiftUI and WebKit. In
 - **Clipboard History** – built right into the app
 - **Quick search** - One tap to search clipboard contents
 - **Tab archive** – closed tabs and tabs archived for inactivity stay in one searchable archive, with a filter for each kind. Undo a recent close from the tab switcher. Blank and incognito tabs are never archived.
+- **Find your tabs from search** – as you type, up to two of your own pages show above the search suggestions: open tabs (tap to switch), closed or archived tabs (tap to reopen) and pages from History you keep visiting. The suggestions stay where they are. When more match, tap **more in Tabs** for the full list. Hold a page to open it in split screen, copy its link, close it, or remove it from the archive or History. Type `tabs` and a space, or pick **Tabs** from the magnifying glass, to search only your pages.
 - **Incognito tabs / window** - private tabs among your normal ones, or a separate window, each with its own throwaway storage.
 
 ### Site specific features
