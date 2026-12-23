@@ -195,8 +195,8 @@ struct SearchOverlay: View {
         !visibleRemoteSuggestions.isEmpty && !isShowingClipboard
     }
 
-    /// What sits above every layout: clipboard history, other sites, the
-    /// paste permission prompt and a calculation's answer.
+    /// What sits above every layout: clipboard history, other sites and the
+    /// paste permission prompt.
     @ViewBuilder private var extras: some View {
         if settings.savesClipboardHistory, isShowingClipboard {
             ClipboardPanel(onSelect: insertFromHistory, onShowAll: ClipboardOverlay.shared.showAll)
@@ -209,6 +209,16 @@ struct SearchOverlay: View {
         if needsPastePermission {
             pastePermissionChip
         }
+    }
+
+    private var showsAnswerCards: Bool {
+        providerFilter == nil && (answer != nil || showsSpeedTest)
+    }
+
+    /// A calculation's answer or the speed test. These sit below the query
+    /// suggestions, right above the field, so they stay put when suggestions
+    /// arrive instead of being pushed up.
+    @ViewBuilder private var answerCards: some View {
         if let answer {
             SmartAnswerCard(answer: answer, onReplace: replaceText)
                 .transition(.opacity.combined(with: .offset(y: 12)))
@@ -223,8 +233,18 @@ struct SearchOverlay: View {
     private var panelLayout: some View {
         VStack(spacing: 10) {
             if providerFilter == nil { extras }
-            VStack(spacing: 0) {
+            if showsAnswerCards {
+                // The answer goes between the suggestions and the field, so the
+                // suggestions get a card of their own.
                 if showsRemoteSuggestions {
+                    suggestionRows
+                        .background(.regularMaterial, in: .rect(cornerRadius: 22))
+                        .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
+                }
+                answerCards
+            }
+            VStack(spacing: 0) {
+                if showsRemoteSuggestions, !showsAnswerCards {
                     suggestionRows
                     Divider().padding(.horizontal, 16)
                 }
@@ -261,6 +281,7 @@ struct SearchOverlay: View {
             if showsRemoteSuggestions {
                 suggestionRows
             }
+            if providerFilter == nil { answerCards }
             if providerFilter != nil {
                 providerList
                     .background(.regularMaterial, in: .rect(cornerRadius: 22))
