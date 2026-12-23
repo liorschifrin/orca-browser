@@ -42,10 +42,12 @@ enum RedditPrompt {
     })();
     """
 
-    /// The user script for a new web view. It starts with the current setting.
+    /// The user script for a new web view. It starts with the setting at the
+    /// time; the app sends the current one when each page arrives, which may
+    /// land before this runs, so it isn't overwritten here.
     static func userScript(enabled: Bool) -> WKUserScript {
         WKUserScript(
-            source: setScript(enabled: enabled) + script,
+            source: "if (window.__blockRedditPrompt === undefined) { \(setScript(enabled: enabled)) }" + script,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         )

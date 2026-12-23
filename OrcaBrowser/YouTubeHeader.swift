@@ -14,8 +14,12 @@ enum YouTubeHeader {
     /// The chapters button reports here; the app shows the list.
     nonisolated static let chaptersMessageName = "orcaChapters"
 
+    /// Starts with the settings at the time. The app sends the current ones
+    /// when each page arrives, which may land before this runs, so they
+    /// aren't overwritten here.
     static func userScript(hidesOpenApp: Bool, showsTools: Bool) -> WKUserScript {
-        WKUserScript(source: settingsScript(hidesOpenApp: hidesOpenApp, showsTools: showsTools) + source,
+        WKUserScript(source: "if (window.__orcaHeader === undefined) { "
+                     + settingsScript(hidesOpenApp: hidesOpenApp, showsTools: showsTools) + " }" + source,
                      injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page)
     }
 
