@@ -172,6 +172,8 @@ struct BrowserView: View {
                 .id(peek.tab.id)
             }
 
+            DailyLimitSync(store: store, settings: settings)
+
             // Opened from the switcher's gear, which stays usable below it.
             SettingsPanel(model: settingsPanel, settings: settings, bottomInset: barHeight)
 
@@ -350,9 +352,6 @@ struct BrowserView: View {
         }
         .onChange(of: settings.speedBumpsInPage) {
             store.applySpeedBumpSettings(settings.speedBumpsInPage)
-        }
-        .onChange(of: InstagramLimits.pageSettings(settings, budget: ReelBudget.shared)) { _, new in
-            store.applyInstagramSettings(new)
         }
         .onChange(of: settings.blockRedditPrompt) {
             store.applyRedditPromptSetting(settings.blockRedditPrompt)
@@ -1248,4 +1247,25 @@ struct BrowserView: View {
 
 #Preview {
     BrowserView()
+}
+
+/// Sends the Instagram and X limits and counts to open pages when they
+/// change. A view of its own, so each reel or post counted updates only this,
+/// not the browser.
+private struct DailyLimitSync: View {
+    let store: BrowserStore
+    let settings: AppSettings
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            // The Incognito version changes whenever either version does.
+            .onChange(of: InstagramLimits.pageSettings(settings, budget: DailyBudget.reels, isPrivate: true)) {
+                store.applyInstagramSettings(settings)
+            }
+            .onChange(of: XPostLimit.pageSettings(settings, budget: DailyBudget.xPosts, isPrivate: true)) {
+                store.applyXPostLimit(settings)
+            }
+    }
 }
