@@ -33,14 +33,17 @@ extension ArchivedTab {
 }
 
 nonisolated struct TabArchive: Sendable {
-    static let shared = TabArchive(directory: URL.applicationSupportDirectory.appending(path: "ArchivedTabs", directoryHint: .isDirectory))
+    static var shared: TabArchive { TabArchive(directory: StorageRoot.url.appending(path: "ArchivedTabs", directoryHint: .isDirectory)) }
     let directory: URL
 
     private var listFile: URL { directory.appending(path: "archive.json") }
 
     func load() throws -> [ArchivedTab] {
-        guard FileManager.default.fileExists(atPath: listFile.path(percentEncoded: false)) else { return [] }
-        return try JSONDecoder().decode([ArchivedTab].self, from: Data(contentsOf: listFile))
+        switch DiskRead(listFile) {
+        case .missing: return []
+        case .data(let data): return try JSONDecoder().decode([ArchivedTab].self, from: data)
+        case .failed(let error): throw error
+        }
     }
 
     func save(_ entries: [ArchivedTab]) throws {
@@ -48,12 +51,19 @@ nonisolated struct TabArchive: Sendable {
         try JSONEncoder().encode(entries).write(to: listFile, options: .atomic)
     }
 
-    /// Like `load`, but a list that can't be read is renamed out of the way
-    /// instead of being overwritten by the next save, and the archive starts
-    /// empty.
-    func loadSettingAsideUnreadable() -> [ArchivedTab] {
+    /// Like `load`, but a list that reads yet can't be decoded is renamed
+    /// out of the way instead of being overwritten by the next save, and the
+    /// archive starts empty. One that can't be read just now is left alone,
+    /// and this throws.
+    func loadSettingAsideUnreadable() throws -> [ArchivedTab] {
+        let data: Data
+        switch DiskRead(listFile) {
+        case .missing: return []
+        case .failed(let error): throw error
+        case .data(let read): data = read
+        }
         do {
-            return try load()
+            return try JSONDecoder().decode([ArchivedTab].self, from: data)
         } catch {
             // Each one gets its own name, so an earlier one is never lost.
             let stamp = Int(Date.now.timeIntervalSince1970)

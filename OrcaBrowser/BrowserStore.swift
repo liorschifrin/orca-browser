@@ -100,8 +100,19 @@ final class BrowserStore {
 
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var restoreObserver: NSObjectProtocol?
+    @ObservationIgnored private var retryObservers: [NSObjectProtocol] = []
+    /// The blank tab the app started with, which restored tabs replace.
+    @ObservationIgnored private var initialTabID: Tab.ID?
+    /// Saved tabs that couldn't be read at launch, to be read again.
+    @ObservationIgnored private var storageNeedsRetry = false
+    @ObservationIgnored private var isRetryingStorage = false
     private(set) var isRestoringSession = true
     @ObservationIgnored private var hasStartedRestoring = false
+    /// Tabs closed before the archive was loaded. They are filed in it once
+    /// it is, and until then only unloaded, so nothing they'd save is lost.
+    @ObservationIgnored private var closedWhileRestoring: [Tab] = []
+    /// Undo taps made before then, which run once it is.
+    @ObservationIgnored private var undosWhileRestoring: [() -> Void] = []
 
     init() {
         // No disk reads or WebKit construction before the first frame.
@@ -115,6 +126,17 @@ final class BrowserStore {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.pictureInPictureRestoreTapped() }
         }
+        // Saved tabs unreadable at launch (before the first unlock, say)
+        // are read again once they may be.
+        retryObservers = [UIApplication.protectedDataDidBecomeAvailableNotification, UIApplication.didBecomeActiveNotification]
+            .map { name in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, self.storageNeedsRetry else { return }
+                        Task { await self.retryUnreadableStorage() }
+                    }
+                }
+            }
         NetworkStatus.shared.onReconnect = { [weak self] in self?.retryConnectionFailures() }
     }
 
@@ -136,7 +158,9 @@ final class BrowserStore {
         let interval = PerformanceTrace.signposter.beginInterval("Session restoration")
         defer { PerformanceTrace.signposter.endInterval("Session restoration", interval) }
         let initialID = normalSelectedID
+        initialTabID = initialID
         let saved = await TabPersistence.loadStartup()
+        storageNeedsRetry = saved.retryNeeded
         var restored: [Tab] = []
         for record in saved.tabs {
             restored.append(TabPersistence.restoreRecord(record, files: saved.files))
@@ -149,6 +173,12 @@ final class BrowserStore {
         }
         archivedTabs = saved.archived
         isRestoringSession = false
+        fileClosedWhileRestoring()
+        // An unlock or activation during restore was ignored above; if the
+        // saved tabs may be readable now, don't wait for the next one.
+        if storageNeedsRetry, UIApplication.shared.isProtectedDataAvailable {
+            Task { await retryUnreadableStorage() }
+        }
         // An early background transition must flush the merged session too;
         // waiting for foreground idle here could otherwise lose the user's tab.
         guard InteractionBudget.shared.isForeground else {
@@ -159,6 +189,41 @@ final class BrowserStore {
         // The shell and metadata get a turn to render before WebKit starts.
         await Task.yield()
         if space == .normal, let current = selectedTab, !current.isBlank {
+            current.activate()
+            current.peek?.tab.activate()
+            splitPartner?.activate()
+        }
+    }
+
+    /// Reads again saved tabs and archive that couldn't be read at launch.
+    /// Saved tabs join the tabs opened since, behind them, as at launch, and
+    /// archived ones the archive; only then is each saved again.
+    func retryUnreadableStorage() async {
+        guard storageNeedsRetry, !isRestoringSession, !isRetryingStorage else { return }
+        isRetryingStorage = true
+        defer { isRetryingStorage = false }
+        let recovery = await TabPersistence.retryUnreadable()
+        storageNeedsRetry = recovery.stillUnreadable
+        if let recovered = recovery.archived {
+            // Tabs closed since couldn't be archived, so they stayed open.
+            // A tab open now (left over from an interrupted archiving) stays
+            // open rather than vanishing from under the user.
+            let open = Set(normalTabs.map(\.id))
+            let current = Set(archivedTabs.map(\.id))
+            archivedTabs = recovered.filter { !open.contains($0.id) && !current.contains($0.id) } + archivedTabs
+            TabPersistence.resumeArchiveSaving(archivedTabs, dropping: recovered.map(\.id).filter(open.contains))
+        }
+        guard let session = recovery.session else { return }
+        let known = Set(archivedTabs.map(\.id) + normalTabs.map(\.id))
+        let restored = session.tabs.filter { !known.contains($0.id) }
+            .map { TabPersistence.restoreRecord($0, files: session.files) }
+        applyRestoredTabs(restored, selectedID: session.selectedID, initialID: initialTabID ?? normalSelectedID)
+        normalSplits += session.splits.filter { split in
+            !normalSplits.contains { $0.contains(split.top) || $0.contains(split.bottom) }
+        }
+        TabPersistence.resumeSessionSaving()
+        save()
+        if space == .normal, InteractionBudget.shared.isForeground, let current = selectedTab, !current.isBlank {
             current.activate()
             current.peek?.tab.activate()
             splitPartner?.activate()
@@ -316,16 +381,16 @@ final class BrowserStore {
             }
         }
         save()
-        try forgetArchived(entry)
+        try forgetArchived(entry, reopened: true)
     }
 
     func deleteArchived(_ entry: ArchivedTab) throws {
         try forgetArchived(entry)
     }
 
-    private func forgetArchived(_ entry: ArchivedTab) throws {
+    private func forgetArchived(_ entry: ArchivedTab, reopened: Bool = false) throws {
         let remaining = archivedTabs.filter { $0.id != entry.id }
-        try TabPersistence.removeArchived(entry.id, list: remaining)
+        try TabPersistence.removeArchived(entry, list: remaining, reopened: reopened)
         archivedTabs = remaining
         recentlyClosed.removeAll { $0 == entry.id }
     }
@@ -339,34 +404,68 @@ final class BrowserStore {
     /// Two pages closed together as a split come back together.
     func undoClose(then finish: @escaping @MainActor () -> Void = {}) {
         guard space == .normal else { return finish() }
-        if recentlyClosed.count > 1, let last = recentlyClosed.last,
-           splits.contains(where: { $0.contains(last) && $0.contains(recentlyClosed[recentlyClosed.count - 2]) }) {
-            undoLastClose {}
+        let count = lastTwoClosedAreASplit ? 2 : 1
+        if isRestoringSession {
+            // The archive isn't loaded yet. The tabs this tap brings back
+            // are taken now, so later closes and the offer running out
+            // can't change them, and come back once it is.
+            let taken = recentlyClosed.suffix(count).reversed().map {
+                (id: $0, revision: closedPictureRevisions.removeValue(forKey: $0))
+            }
+            guard !taken.isEmpty else { return finish() }
+            recentlyClosed.removeLast(taken.count)
+            if recentlyClosed.isEmpty { undoExpiry?.cancel() }
+            undosWhileRestoring.append { [weak self] in
+                guard let self else { return finish() }
+                for (index, closed) in taken.enumerated() {
+                    let done = index == taken.count - 1 ? finish : {}
+                    if !bringBackClosed(closed.id, snapshotRevision: closed.revision, then: done) { done() }
+                }
+            }
+            return
         }
+        if count == 2 { undoLastClose {} }
         undoLastClose(then: finish)
+    }
+
+    /// Two pages closed together as a split, closed last.
+    private var lastTwoClosedAreASplit: Bool {
+        guard recentlyClosed.count > 1, let last = recentlyClosed.last else { return false }
+        let before = recentlyClosed[recentlyClosed.count - 2]
+        return splits.contains { $0.contains(last) && $0.contains(before) }
     }
 
     private func undoLastClose(then finish: @escaping @MainActor () -> Void) {
         while let id = recentlyClosed.popLast() {
-            guard let entry = archivedTabs.first(where: { $0.id == id }) else { continue }
+            guard archivedTabs.contains(where: { $0.id == id }) else { continue }
             let revision = closedPictureRevisions.removeValue(forKey: id)
             if recentlyClosed.isEmpty { undoExpiry?.cancel() }
-            TabPersistence.restoreArchivedInBackground(entry, snapshotRevision: revision) { [weak self] tab in
-                if let self {
-                    if let tab {
-                        self.bringBack(tab, from: entry)
-                    } else if self.archivedTabs.contains(where: { $0.id == id }) {
-                        // Its files couldn't be copied back: offer Undo again.
-                        self.closedForUndo(id)
-                        if let revision { self.closedPictureRevisions[id] = revision }
-                    }
-                }
-                finish()
-            }
+            bringBackClosed(id, snapshotRevision: revision, then: finish)
             return
         }
         undoExpiry?.cancel()
         finish()
+    }
+
+    /// Brings a closed tab back from the archive; false if it isn't there.
+    @discardableResult
+    private func bringBackClosed(
+        _ id: ArchivedTab.ID, snapshotRevision revision: Int?, then finish: @escaping @MainActor () -> Void
+    ) -> Bool {
+        guard let entry = archivedTabs.first(where: { $0.id == id }) else { return false }
+        TabPersistence.restoreArchivedInBackground(entry, snapshotRevision: revision) { [weak self] tab in
+            if let self {
+                if let tab {
+                    self.bringBack(tab, from: entry)
+                } else if self.archivedTabs.contains(where: { $0.id == id }) {
+                    // Its files couldn't be copied back: offer Undo again.
+                    self.closedForUndo(id)
+                    if let revision { self.closedPictureRevisions[id] = revision }
+                }
+            }
+            finish()
+        }
+        return true
     }
 
     /// Puts an undone tab back, unless the archive let go of it meanwhile.
@@ -383,7 +482,7 @@ final class BrowserStore {
         // The session is saved with the tab before the archive lets go of
         // it, so it is never in neither.
         rejoin(tab)
-        TabPersistence.removeArchivedInBackground(entry.id, list: remaining)
+        TabPersistence.removeArchivedInBackground(entry, list: remaining)
     }
 
     /// A tab coming back to the normal tabs. With only blank tabs there it
@@ -746,7 +845,7 @@ final class BrowserStore {
         let partner = split(of: tab.id).flatMap { split in tabs.first { $0.id == split.other(than: tab.id) } }
 
         tabs.remove(at: index)
-        tab.teardown()
+        if closedWhileRestoring.contains(where: { $0 === tab }) { tab.unload() } else { tab.teardown() }
 
         if tabs.isEmpty {
             // The last incognito tab closing closes the window itself.
@@ -785,21 +884,46 @@ final class BrowserStore {
     /// keep and incognito tabs are never written to disk. Tabs closed together
     /// are filed together: the archive gets all of them, or none.
     private func archiveClosed(_ closing: [Tab]) {
-        guard space == .normal, !isRestoringSession else { return }
+        guard space == .normal else { return }
         let closing = closing.filter { !$0.isBlank && !$0.isIncognito }
         guard !closing.isEmpty else { return }
+        if isRestoringSession {
+            // The archive isn't loaded yet; they're filed once it is.
+            closedWhileRestoring += closing
+        } else {
+            fileClosed(closing, among: normalTabs)
+        }
+        for tab in closing {
+            closedPictureRevisions[tab.id] = tab.snapshotRevision
+            closedForUndo(tab.id)
+        }
+    }
+
+    /// Files closed tabs in the archive. `tabs` are the tabs to save with
+    /// them, the closed ones included, so their files are current.
+    private func fileClosed(_ closing: [Tab], among tabs: [Tab]) {
         let closed = closing.map {
             (entry: TabPersistence.archivedEntry(for: $0, at: .now, reason: .closed), revision: $0.snapshotRevision)
         }
         let ids = Set(closing.map(\.id))
         archivedTabs = archivedTabs.filter { !ids.contains($0.id) } + closed.map(\.entry)
-        TabPersistence.archiveInBackground(closing, among: normalTabs, selectedID: normalSelectedID, splits: normalSplits, list: archivedTabs) { [weak self] in
+        TabPersistence.archiveInBackground(closing, among: tabs, selectedID: normalSelectedID, splits: normalSplits, list: archivedTabs) { [weak self] in
             for (entry, revision) in closed { self?.archiveFailed(entry, snapshotRevision: revision) }
         }
-        for (entry, revision) in closed {
-            closedPictureRevisions[entry.id] = revision
-            closedForUndo(entry.id)
+    }
+
+    /// The archive is loaded: tabs closed meanwhile go in it, and Undo taps
+    /// made meanwhile run.
+    private func fileClosedWhileRestoring() {
+        let closing = closedWhileRestoring
+        closedWhileRestoring = []
+        if !closing.isEmpty {
+            fileClosed(closing, among: normalTabs + closing)
+            for tab in closing { tab.teardown() }
         }
+        let undos = undosWhileRestoring
+        undosWhileRestoring = []
+        for undo in undos { undo() }
     }
 
     /// The archive couldn't be written, so the tab wasn't really kept:
