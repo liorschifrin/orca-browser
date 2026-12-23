@@ -232,19 +232,25 @@ struct BrowserView: View {
 
             HoldMenuOverlay()
 
-            // Hides the screen in the iOS app switcher, but only when what was
-            // last on screen is private.
-            if scenePhase != .active, store.selectedTab?.isIncognito == true {
-                Color(.systemBackground).ignoresSafeArea()
-                Label("Orca", systemImage: "eye.slash.fill")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(.purple)
-            }
-
             if voiceQuery.isPresented {
                 VoiceQueryOverlay(query: voiceQuery, onSearch: openVoiceQuery)
                     .transition(.opacity)
                     .zIndex(10)
+            }
+
+            // Hides the screen in the iOS app switcher, but only when what was
+            // last on screen is private. Above everything, the voice query too.
+            if scenePhase != .active, Self.coversAppSwitcher(
+                selectedTabIsIncognito: store.selectedTab?.isIncognito == true,
+                isSearching: isSearching,
+                searchIsIncognito: searchIsIncognito
+            ) {
+                Color(.systemBackground).ignoresSafeArea()
+                    .zIndex(11)
+                Label("Orca", systemImage: "eye.slash.fill")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.purple)
+                    .zIndex(11)
             }
         }
         .coordinateSpace(name: "voiceQueryScreen")
@@ -510,6 +516,14 @@ struct BrowserView: View {
     /// An Incognito tab or an Incognito search is what's on screen.
     private var isShowingPrivately: Bool {
         isSearching ? searchIsIncognito : store.selectedTab?.isIncognito == true
+    }
+
+    /// Whether the app switcher's picture of the screen is covered: an
+    /// Incognito tab is current (even under a normal search, which only blurs
+    /// it), or an Incognito search is being typed over a normal tab. The
+    /// incognito window always has a current tab, and it is Incognito.
+    static func coversAppSwitcher(selectedTabIsIncognito: Bool, isSearching: Bool, searchIsIncognito: Bool) -> Bool {
+        selectedTabIsIncognito || (isSearching && searchIsIncognito)
     }
 
     private func archiveInactiveTabs() {
