@@ -25,7 +25,7 @@ A fast, gesture-driven web browser for iPhone, built with SwiftUI and WebKit. In
   - Picture in picture and background play work, even without YouTube premium.
   - Options to hide Shorts and to open them in the normal player.
 - **Reddit** – blocks the "open in app" pop-up that prevents mobile site usage
-- **X** – links and buttons never jump to the X app, and the app pop-up is dismissed (Keep X in Orca in Settings). Public posts and the replies X makes available can be read without signing in; X may limit the remaining replies.
+- **X** – links and buttons never jump to the X app, and the app pop-up is dismissed (Keep X in Orca in Settings). Public posts and the replies X makes available can be read without signing in; X may limit the remaining replies. The home page ends after 50 posts a day (across For You, Following and lists, starting over at 6 AM); the number is in Settings, under X.
 - **X and Reddit** – the playback controls below, plus a scrubber, sound and repeat. In their feeds they appear as soon as a video starts by itself, and follow whichever one is playing.
 - **SoundCloud** – play/pause, back/forward 10 seconds, speed and a scrubber above the bottom bar while you listen.
 - **Other sites with video** – play/pause, back/forward 10 seconds, speed, picture in picture and fullscreen above the bottom bar, once a video plays with sound or you tap it. A captions button appears when the video has subtitles (many of X's do). Switching tabs or leaving the app pauses the video, unless it's in picture in picture.
@@ -33,7 +33,7 @@ A fast, gesture-driven web browser for iPhone, built with SwiftUI and WebKit. In
 
 ## First run
 
-A new install opens on a setup screen (Shorts, slower YouTube, the reel limit, clipboard history), then offers a short tutorial: search, quick search, peeking at links, tabs and voice search, each done on the real app. It can be replayed from Settings, under Data. An install that was already in use keeps its settings and never sees it by itself.
+A new install opens on a setup screen (Shorts, slower YouTube, the reel limit, the X post limit, clipboard history), then offers a short tutorial: search, quick search, peeking at links, tabs and voice search, each done on the real app. It can be replayed from Settings, under Data. An install that was already in use keeps its settings and never sees it by itself.
 
 ## Building
 Requires iOS 27

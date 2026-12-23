@@ -38,7 +38,10 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             YouTubeSpeedBumps.userScript(AppSettings.shared.speedBumpsInPage)
         )
         configuration.userContentController.addUserScript(InstagramLimits.userScript(
-            InstagramLimits.pageSettings(AppSettings.shared, budget: ReelBudget.shared)
+            InstagramLimits.pageSettings(AppSettings.shared, budget: DailyBudget.reels, isPrivate: tab.isIncognito)
+        ))
+        configuration.userContentController.addUserScript(XPostLimit.userScript(
+            XPostLimit.pageSettings(AppSettings.shared, budget: DailyBudget.xPosts, isPrivate: tab.isIncognito)
         ))
         configuration.userContentController.addUserScript(BackgroundPlayback.userScript)
         configuration.userContentController.addUserScript(PlaybackControl.userScript)
@@ -72,9 +75,13 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         configuration.userContentController.add(
             WeakMessageHandler(self), contentWorld: .defaultClient, name: LinkPress.messageName
         )
-        // Instagram's reel count is reported from its own script world.
+        // Instagram's reel count and X's post count are reported from their
+        // own script worlds.
         configuration.userContentController.add(
             WeakMessageHandler(self), contentWorld: InstagramLimits.world, name: InstagramLimits.messageName
+        )
+        configuration.userContentController.add(
+            WeakMessageHandler(self), contentWorld: XPostLimit.world, name: XPostLimit.messageName
         )
 
         #if DEBUG
@@ -120,6 +127,9 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         )
         webView.configuration.userContentController.removeScriptMessageHandler(
             forName: InstagramLimits.messageName, contentWorld: InstagramLimits.world
+        )
+        webView.configuration.userContentController.removeScriptMessageHandler(
+            forName: XPostLimit.messageName, contentWorld: XPostLimit.world
         )
         webView.stopLoading()
         webView.navigationDelegate = nil
@@ -179,10 +189,21 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             // Only the tab you're looking at spends reels, and never past the
             // limit, even if another tab took the last one a moment ago.
             if tab?.isOnScreen == true, AppSettings.shared.limitsReels {
-                ReelBudget.shared.record(id, limit: AppSettings.shared.reelLimit, isPrivate: tab?.isIncognito == true)
+                DailyBudget.reels.record(id, limit: AppSettings.shared.reelLimit, isPrivate: tab?.isIncognito == true)
             }
             // Always answer, so the page drops a reel that wasn't counted.
-            tab?.setInstagram(InstagramLimits.pageSettings(AppSettings.shared, budget: ReelBudget.shared))
+            tab?.setInstagram(InstagramLimits.pageSettings(
+                AppSettings.shared, budget: DailyBudget.reels, isPrivate: tab?.isIncognito == true
+            ))
+        case XPostLimit.messageName:
+            guard let body = message.body as? [String: Any], let id = body["id"] as? String else { return }
+            // The same rules as for reels.
+            if tab?.isOnScreen == true, AppSettings.shared.limitsXPosts {
+                DailyBudget.xPosts.record(id, limit: AppSettings.shared.xPostLimit, isPrivate: tab?.isIncognito == true)
+            }
+            tab?.setXPostLimit(XPostLimit.pageSettings(
+                AppSettings.shared, budget: DailyBudget.xPosts, isPrivate: tab?.isIncognito == true
+            ), answering: id)
         case VideoFullscreen.messageName:
             guard let body = message.body as? [String: Any], let active = body["active"] as? Bool else { return }
             VideoFullscreen.changed(webView, active: active)
@@ -359,16 +380,22 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         VideoFullscreen.forget(webView)
         // The tap led here; what this page does next is up to the page.
         lastLinkTap = nil
-        // The YouTube countdown and Instagram settings may have changed since this web view
-        // was made, and its user script still has the old ones.
+        // The YouTube countdown, Instagram and X settings may have changed since this
+        // web view was made, and its user script still has the old ones.
         webView.evaluateJavaScript(
             YouTubeSpeedBumps.setScript(AppSettings.shared.speedBumpsInPage), in: nil, in: YouTubeSpeedBumps.world
         )
         webView.evaluateJavaScript(
             YouTubeSpeedBumps.onScreenScript(tab?.isOnScreen ?? false) + InstagramLimits.setScript(
-                InstagramLimits.pageSettings(AppSettings.shared, budget: ReelBudget.shared)
+                InstagramLimits.pageSettings(AppSettings.shared, budget: DailyBudget.reels, isPrivate: tab?.isIncognito == true)
             ),
             in: nil, in: InstagramLimits.world
+        )
+        webView.evaluateJavaScript(
+            YouTubeSpeedBumps.onScreenScript(tab?.isOnScreen ?? false) + XPostLimit.setScript(
+                XPostLimit.pageSettings(AppSettings.shared, budget: DailyBudget.xPosts, isPrivate: tab?.isIncognito == true)
+            ),
+            in: nil, in: XPostLimit.world
         )
         // The X pop-up script only acts once it's told the setting is on.
         webView.evaluateJavaScript(XAppPrompt.setScript(enabled: AppSettings.shared.keepsXInBrowser))
