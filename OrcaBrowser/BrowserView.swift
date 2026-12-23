@@ -1231,11 +1231,12 @@ private struct DailyLimitSync: View {
         Color.clear
             .allowsHitTesting(false)
             .accessibilityHidden(true)
-            .onChange(of: InstagramLimits.pageSettings(settings, budget: DailyBudget.reels)) { _, new in
-                store.applyInstagramSettings(new)
+            // The Incognito version changes whenever either version does.
+            .onChange(of: InstagramLimits.pageSettings(settings, budget: DailyBudget.reels, isPrivate: true)) {
+                store.applyInstagramSettings(settings)
             }
-            .onChange(of: XPostLimit.pageSettings(settings, budget: DailyBudget.xPosts)) { _, new in
-                store.applyXPostLimit(new)
+            .onChange(of: XPostLimit.pageSettings(settings, budget: DailyBudget.xPosts, isPrivate: true)) {
+                store.applyXPostLimit(settings)
             }
     }
 }

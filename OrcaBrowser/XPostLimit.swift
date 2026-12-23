@@ -34,12 +34,16 @@ enum XPostLimit {
         var resetsAtLabel: String
     }
 
-    static func pageSettings(_ settings: AppSettings, budget: DailyBudget, now: Date = .now) -> PageSettings? {
+    /// `isPrivate` for an Incognito page, the only kind told which posts were
+    /// counted in Incognito.
+    static func pageSettings(
+        _ settings: AppSettings, budget: DailyBudget, isPrivate: Bool = false, now: Date = .now
+    ) -> PageSettings? {
         guard settings.limitsXPosts else { return nil }
         let resetsAt = DailyBudget.nextReset(after: now)
         return PageSettings(
             limit: settings.xPostLimit,
-            seen: budget.seen(at: now),
+            seen: budget.seen(at: now, showingPrivate: isPrivate),
             resetsAt: (resetsAt.timeIntervalSince1970 * 1000).rounded(),
             resetsAtLabel: resetsAt.formatted(date: .omitted, time: .shortened)
         )
@@ -53,6 +57,7 @@ enum XPostLimit {
       const style = document.createElement("style");
       style.textContent = `
         ul[data-orca-x-end] { height: var(--orca-x-end) !important; overflow: clip !important; }
+        [data-orca-x-hidden] { visibility: hidden !important; }
         #orca-x-card {
           display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
           box-sizing: border-box; min-height: 45vh; padding: 40px 24px 120px; text-align: center;
@@ -98,7 +103,7 @@ enum XPostLimit {
       // The feed's posts near the screen, top to bottom. A row holds one post,
       // or a few when it's a conversation.
       const posts = (list) => [...list.querySelectorAll('li [role="article"]')]
-        .map((post) => ({ id: postID(post), box: post.getBoundingClientRect() }))
+        .map((post) => ({ post, id: postID(post), box: post.getBoundingClientRect() }))
         .filter((post) => post.id && post.box.height > 0)
         .sort((a, b) => a.box.top - b.box.top);
 
@@ -109,15 +114,18 @@ enum XPostLimit {
       // up or down to be in the page.
       const ends = new WeakMap();
 
-      const countSeen = (value, list, shown) => {
+      // `top` is where the list was when `shown` was measured: moving the end
+      // can scroll the page, and the two must agree.
+      const countSeen = (value, list, shown, top) => {
         if (!isOnScreen()) { last = null; return; }
-        const top = list.getBoundingClientRect().top;
         const scrolled = last?.list === list ? last.top - top : 0;
         last = { list, top };
+        // Posts past the end are still laid out there, but can't be seen.
+        const end = list.hasAttribute("data-orca-x-end") && ends.has(list) ? top + ends.get(list) : Infinity;
         for (const { id, box } of shown) {
           if (value.left === 0) return;
-          if (value.seen.has(id)) continue;
-          const visible = Math.min(box.bottom, innerHeight) - Math.max(box.top, 0);
+          if (value.seen.has(id) || box.top >= end) continue;
+          const visible = Math.min(box.bottom, innerHeight, end) - Math.max(box.top, 0);
           const isSeen = visible >= Math.min(box.height / 2, innerHeight / 3);
           // Scrolled past too fast to be caught on screen. A longer jump is X
           // putting you back where you were.
@@ -136,13 +144,31 @@ enum XPostLimit {
         ends.delete(list);
       };
 
+      // Posts X added above ones already seen, once there are none left:
+      // blanked where they are, so the posts seen below stay in place.
+      const hide = (list, hidden) => {
+        for (const post of list.querySelectorAll("[data-orca-x-hidden]")) {
+          if (!hidden.includes(post)) post.removeAttribute("data-orca-x-hidden");
+        }
+        for (const post of hidden) {
+          if (!post.hasAttribute("data-orca-x-hidden")) post.setAttribute("data-orca-x-hidden", "");
+        }
+      };
+
       // Ends the feed before the first post there's no room left for, which
       // is known a few posts ahead, so the card is there when you reach it.
-      // New posts X added above the screen don't pull the page away; the feed
-      // ends at them once you scroll up there.
-      const cut = (value, list, shown) => {
-        const top = list.getBoundingClientRect().top;
-        const next = shown.filter(({ id, box }) => !value.seen.has(id) && box.bottom > 0)[value.left];
+      // Unseen posts above the screen are left out, so the page doesn't jump.
+      const cut = (value, list, shown, top) => {
+        let unseen = shown.filter(({ id }) => !value.seen.has(id));
+        if (value.left === 0) {
+          const lastSeen = shown.findLastIndex(({ id }) => value.seen.has(id));
+          const above = unseen.filter((post) => shown.indexOf(post) < lastSeen);
+          hide(list, above.map(({ post }) => post));
+          unseen = unseen.filter((post) => !above.includes(post));
+        } else {
+          hide(list, []);
+        }
+        const next = unseen.filter(({ box }) => box.bottom > 0)[value.left];
         let end = null;
         if (next) {
           end = next.box.top - top;
@@ -196,13 +222,18 @@ enum XPostLimit {
         if (!list) {
           last = null;
           for (const old of document.querySelectorAll("ul[data-orca-x-end]")) uncut(old);
+          for (const old of document.querySelectorAll("[data-orca-x-hidden]")) old.removeAttribute("data-orca-x-hidden");
           removeCard();
           showLeft(null);
           return;
         }
+        const top = list.getBoundingClientRect().top;
         const shown = posts(list);
-        countSeen(value, list, shown);
-        if (cut(value, list, shown)) showCard(value, list);
+        // Counts up to where the feed ends now, after a reset or a new limit
+        // too, then moves the end for what it counted.
+        cut(value, list, shown, top);
+        countSeen(value, list, shown, top);
+        if (cut(value, list, shown, top)) showCard(value, list);
         else removeCard();
         showLeft(value);
       };

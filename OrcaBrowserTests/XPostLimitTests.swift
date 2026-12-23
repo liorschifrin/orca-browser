@@ -56,14 +56,24 @@ struct XPostLimitPageTests {
     <html><head><meta name="viewport" content="width=device-width"><style>body { margin: 0 }</style></head><body><main>
     <div><ul data-virtualized style="position: relative; margin: 0; padding: 0; height: 30000px"></ul></div></main><script>
     const list = document.querySelector("ul");
-    for (let i = 0; i < 100; i++) {
+    const row = (id, y) => {
       const row = document.createElement("li");
-      row.style.cssText = `position: absolute; top: 0; width: 100%; height: 300px; transform: translateY(${i * 300}px)`;
+      row.style.cssText = `position: absolute; top: 0; width: 100%; height: 300px; transform: translateY(${y}px)`;
       row.innerHTML = `<div role="article" style="height: 300px"><article>
         <div role="link" data-href="/b/status/5"><a href="/b/status/5">quoted</a></div>
-        <a href="/a/status/${1000 + i}">time</a><a href="/a/status/${1000 + i}/photo/1">photo</a></article></div>`;
-      list.append(row);
-    }
+        <a href="/a/status/${id}">time</a><a href="/a/status/${id}/photo/1">photo</a></article></div>`;
+      return row;
+    };
+    for (let i = 0; i < 100; i++) list.append(row(1000 + i, i * 300));
+    // What X does with new posts: puts them on top.
+    window.addAbove = (ids) => {
+      const shift = ids.length * 300;
+      for (const old of list.children) {
+        old.style.transform = `translateY(${Number(old.style.transform.match(/\\d+/)[0]) + shift}px)`;
+      }
+      ids.forEach((id, i) => list.prepend(row(id, (ids.length - 1 - i) * 300)));
+      list.style.height = `${parseInt(list.style.height) + shift}px`;
+    };
     </script></body></html>
     """
 
@@ -152,6 +162,33 @@ struct XPostLimitPageTests {
         // Everything seen stays, however far up you go.
         try await scroll(web, to: 0)
         #expect(try await state(web).height == 1500)
+    }
+
+    /// A post past the end is laid out there but hidden, so it doesn't count.
+    @Test func aPostPastTheEndDoesntCount() async throws {
+        let (web, app) = try await open(limit: 3)
+        _ = try await web.evaluateJavaScript("document.body.append(Object.assign(document.createElement('div'), { style: 'height: 2000px' }))")
+        // 1002 shows its last 30 points; 1003 below it is past the end.
+        try await scroll(web, to: 870)
+        #expect(app.seen == ["1000", "1001"])
+        #expect(try await state(web) == State(height: 900, card: "That's your 3 posts for today.", badge: "1 left"))
+    }
+
+    /// New posts on top don't take away the ones seen below them.
+    @Test func newPostsAboveTheSeenOnesAreBlanked() async throws {
+        let (web, app) = try await open(limit: 5)
+        try await scroll(web, to: 600)
+        try await scroll(web, to: 900)
+        #expect(app.seen == (1000...1004).map(String.init))
+        _ = try await web.evaluateJavaScript("addAbove(['2000', '2001'])")
+        try await settle()
+        try await scroll(web, to: 300)
+        #expect(app.seen == (1000...1004).map(String.init))
+        #expect(try await state(web).height == 2100)
+        let hidden = try await web.evaluateJavaScript("""
+        [...document.querySelectorAll("[data-orca-x-hidden]")].map((post) => post.querySelector("article > a").pathname).sort().join()
+        """) as? String
+        #expect(hidden == "/a/status/2000,/a/status/2001")
     }
 
     @Test func aFeedOpenedPastTheLimitIsEmpty() async throws {

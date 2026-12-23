@@ -31,9 +31,12 @@ final class DailyBudget {
         self.saved = saved?.seen ?? []
     }
 
-    /// The IDs counted on the day `now` falls in.
-    func seen(at now: Date = .now) -> [String] {
-        day == Self.day(for: now) ? saved.map { privateIDs[$0] ?? $0 } : []
+    /// The IDs counted on the day `now` falls in. Those counted in Incognito
+    /// stay placeholders unless `showingPrivate`: they still count toward the
+    /// limit everywhere, but only an Incognito page learns which they were.
+    func seen(at now: Date = .now, showingPrivate: Bool = false) -> [String] {
+        guard day == Self.day(for: now) else { return [] }
+        return showingPrivate ? saved.map { privateIDs[$0] ?? $0 } : saved
     }
 
     /// Counts an ID, unless `limit` of them are already counted today.
@@ -44,7 +47,15 @@ final class DailyBudget {
             saved = []
             privateIDs = [:]
         }
-        guard !seen(at: now).contains(id), saved.count < limit else { return }
+        // Seen in Incognito, now seen in the open: it's no secret any more.
+        if !isPrivate, let placeholder = privateIDs.first(where: { $0.value == id })?.key,
+           let index = saved.firstIndex(of: placeholder) {
+            saved[index] = id
+            privateIDs[placeholder] = nil
+            save()
+            return
+        }
+        guard !seen(at: now, showingPrivate: true).contains(id), saved.count < limit else { return }
         if isPrivate {
             let placeholder = "private-\(UUID().uuidString)"
             privateIDs[placeholder] = id

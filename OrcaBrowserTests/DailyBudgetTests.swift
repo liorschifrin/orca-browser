@@ -40,10 +40,24 @@ struct DailyBudgetTests {
         let (budget, defaults) = makeBudget()
         budget.record("secret", isPrivate: true)
         budget.record("secret", isPrivate: true)
-        #expect(budget.seen() == ["secret"])
-        let relaunched = DailyBudget(key: "test", defaults: defaults).seen()
+        #expect(budget.seen(showingPrivate: true) == ["secret"])
+        let relaunched = DailyBudget(key: "test", defaults: defaults).seen(showingPrivate: true)
         #expect(relaunched.count == 1)
         #expect(!relaunched.contains("secret"))
+    }
+
+    @Test func onlyIncognitoPagesLearnWhatIncognitoCounted() {
+        let (budget, _) = makeBudget()
+        budget.record("open")
+        budget.record("secret", isPrivate: true)
+        #expect(budget.seen(showingPrivate: true) == ["open", "secret"])
+        let normal = budget.seen()
+        #expect(normal.count == 2)
+        #expect(normal.first == "open")
+        #expect(!normal.contains("secret"))
+        // Seen in the open as well: counted once, and no longer a secret.
+        budget.record("secret", limit: 2)
+        #expect(budget.seen() == ["open", "secret"])
     }
 
     @Test func stopsAtTheLimit() {

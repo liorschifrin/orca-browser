@@ -41,13 +41,17 @@ enum InstagramLimits {
         var resetsAtLabel: String
     }
 
-    static func pageSettings(_ settings: AppSettings, budget: DailyBudget, now: Date = .now) -> PageSettings? {
+    /// `isPrivate` for an Incognito page, the only kind told which reels were
+    /// counted in Incognito.
+    static func pageSettings(
+        _ settings: AppSettings, budget: DailyBudget, isPrivate: Bool = false, now: Date = .now
+    ) -> PageSettings? {
         guard settings.limitsReels || settings.instagramFollowingOnly else { return nil }
         let resetsAt = DailyBudget.nextReset(after: now)
         return PageSettings(
             reels: settings.limitsReels ? Reels(
                 limit: settings.reelLimit,
-                seen: budget.seen(at: now),
+                seen: budget.seen(at: now, showingPrivate: isPrivate),
                 resetsAt: (resetsAt.timeIntervalSince1970 * 1000).rounded(),
                 resetsAtLabel: resetsAt.formatted(date: .omitted, time: .shortened)
             ) : nil,

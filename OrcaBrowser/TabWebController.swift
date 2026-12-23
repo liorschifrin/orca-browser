@@ -38,10 +38,10 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             YouTubeSpeedBumps.userScript(AppSettings.shared.speedBumpsInPage)
         )
         configuration.userContentController.addUserScript(InstagramLimits.userScript(
-            InstagramLimits.pageSettings(AppSettings.shared, budget: DailyBudget.reels)
+            InstagramLimits.pageSettings(AppSettings.shared, budget: DailyBudget.reels, isPrivate: tab.isIncognito)
         ))
         configuration.userContentController.addUserScript(XPostLimit.userScript(
-            XPostLimit.pageSettings(AppSettings.shared, budget: DailyBudget.xPosts)
+            XPostLimit.pageSettings(AppSettings.shared, budget: DailyBudget.xPosts, isPrivate: tab.isIncognito)
         ))
         configuration.userContentController.addUserScript(BackgroundPlayback.userScript)
         configuration.userContentController.addUserScript(PlaybackControl.userScript)
@@ -192,14 +192,18 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
                 DailyBudget.reels.record(id, limit: AppSettings.shared.reelLimit, isPrivate: tab?.isIncognito == true)
             }
             // Always answer, so the page drops a reel that wasn't counted.
-            tab?.setInstagram(InstagramLimits.pageSettings(AppSettings.shared, budget: DailyBudget.reels))
+            tab?.setInstagram(InstagramLimits.pageSettings(
+                AppSettings.shared, budget: DailyBudget.reels, isPrivate: tab?.isIncognito == true
+            ))
         case XPostLimit.messageName:
             guard let body = message.body as? [String: Any], let id = body["id"] as? String else { return }
             // The same rules as for reels.
             if tab?.isOnScreen == true, AppSettings.shared.limitsXPosts {
                 DailyBudget.xPosts.record(id, limit: AppSettings.shared.xPostLimit, isPrivate: tab?.isIncognito == true)
             }
-            tab?.setXPostLimit(XPostLimit.pageSettings(AppSettings.shared, budget: DailyBudget.xPosts), answering: id)
+            tab?.setXPostLimit(XPostLimit.pageSettings(
+                AppSettings.shared, budget: DailyBudget.xPosts, isPrivate: tab?.isIncognito == true
+            ), answering: id)
         case VideoFullscreen.messageName:
             guard let body = message.body as? [String: Any], let active = body["active"] as? Bool else { return }
             VideoFullscreen.changed(webView, active: active)
@@ -383,13 +387,13 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         )
         webView.evaluateJavaScript(
             YouTubeSpeedBumps.onScreenScript(tab?.isOnScreen ?? false) + InstagramLimits.setScript(
-                InstagramLimits.pageSettings(AppSettings.shared, budget: DailyBudget.reels)
+                InstagramLimits.pageSettings(AppSettings.shared, budget: DailyBudget.reels, isPrivate: tab?.isIncognito == true)
             ),
             in: nil, in: InstagramLimits.world
         )
         webView.evaluateJavaScript(
             YouTubeSpeedBumps.onScreenScript(tab?.isOnScreen ?? false) + XPostLimit.setScript(
-                XPostLimit.pageSettings(AppSettings.shared, budget: DailyBudget.xPosts)
+                XPostLimit.pageSettings(AppSettings.shared, budget: DailyBudget.xPosts, isPrivate: tab?.isIncognito == true)
             ),
             in: nil, in: XPostLimit.world
         )
