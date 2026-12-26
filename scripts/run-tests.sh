@@ -6,8 +6,10 @@
 #   scripts/run-tests.sh --all                            the full suite (CI runs it on every PR)
 #
 # Builds into this worktree's build/ folder, which ship-to-phone.sh uses too, so
-# only the first run compiles everything. Every worktree tests on the same
-# simulator, "Orca Tests". It is made on first use and turned off after each run.
+# only the first run compiles everything, and even that reuses what another
+# worktree already compiled (scripts/compile-cache.xcconfig). Every worktree tests
+# on the same simulator, "Orca Tests". It is made on first use and turned off
+# after each run.
 #
 # Prints the failures and the result; the whole log is in build/tests.log, so
 # read that instead of running again. Waits while another build is going, so run
@@ -69,6 +71,7 @@ xcodebuild test \
     -configuration Debug \
     -destination "id=$simulator" \
     -derivedDataPath build \
+    -xcconfig scripts/compile-cache.xcconfig \
     -parallel-testing-enabled NO \
     -skipPackagePluginValidation \
     -onlyUsePackageVersionsFromResolvedFile \

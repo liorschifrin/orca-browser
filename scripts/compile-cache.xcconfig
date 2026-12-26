@@ -1,0 +1,18 @@
+// Reuses compiled files between worktrees. Passed with -xcconfig by the build
+// scripts and not set in the Xcode project, for two reasons: the Swift packages
+// need these settings too, or nothing after them matches, and Xcode's own builds
+// keep real source paths for the debugger.
+//
+// A file is compiled again whenever it, its settings or anything it imports has
+// changed, so a stale result can't be picked up. Safe to delete at any time:
+// rm -rf ~/Library/Caches/OrcaBrowser
+
+COMPILATION_CACHE_ENABLE_CACHING = YES
+COMPILATION_CACHE_CAS_PATH = $(HOME)/Library/Caches/OrcaBrowser/CompilationCache
+COMPILATION_CACHE_LIMIT_SIZE = 5G
+
+// Worktrees sit in different folders. These leave the folder out of the comparison.
+CLANG_ENABLE_PREFIX_MAPPING = YES
+CLANG_ENABLE_PROJECT_PREFIX_MAPPING = YES
+SWIFT_ENABLE_PREFIX_MAPPING = YES
+SWIFT_ENABLE_PROJECT_PREFIX_MAPPING = YES
