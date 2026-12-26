@@ -11,6 +11,12 @@ import unittest
 SCRIPT = Path(__file__).parents[1] / 'one-build-at-a-time.sh'
 
 
+def default_signals():
+    """A test run started in the background ignores Ctrl-C, and would pass that on."""
+    for number in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+        signal.signal(number, signal.SIG_DFL)
+
+
 @unittest.skipUnless(shutil.which('lockf'), 'needs the lockf command')
 class OneBuildAtATimeTests(unittest.TestCase):
     def setUp(self):
@@ -22,7 +28,8 @@ class OneBuildAtATimeTests(unittest.TestCase):
 
     def start(self, command, **env):
         process = subprocess.Popen([SCRIPT, 'bash', '-c', command], cwd=self.base, env={**self.env, **env},
-                                   text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                   text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   start_new_session=True, preexec_fn=default_signals)
         self.addCleanup(process.communicate)
         return process
 
@@ -70,13 +77,19 @@ class OneBuildAtATimeTests(unittest.TestCase):
     def test_stopping_a_build_ends_all_of_it_before_the_next_starts(self):
         # The innermost shell stands in for xcodebuild under run-tests.sh, slow to stop.
         inner = "trap 'sleep 2; echo stopped >> order; exit' TERM; touch on; while :; do sleep 0.1; done"
-        first = self.start(f'bash -c "{inner}"; true')
-        self.wait_for('on')
-        second = self.start('echo second >> order')
-        second.stderr.readline()
-        first.send_signal(signal.SIGTERM)
-        self.assertEqual((first.wait(60), second.wait(60)), (143, 0))
-        self.assertEqual((self.base / 'order').read_text().split(), ['stopped', 'second'])
+        # To the script alone, and to its whole group as Ctrl-C or a closed terminal does.
+        for send, number in [(os.kill, signal.SIGTERM), (os.killpg, signal.SIGTERM),
+                             (os.killpg, signal.SIGHUP), (os.killpg, signal.SIGINT)]:
+            with self.subTest(send=send.__name__, signal=number.name):
+                for name in ('on', 'order'):
+                    (self.base / name).unlink(missing_ok=True)
+                first = self.start(f'bash -c "{inner}"; true')
+                self.wait_for('on')
+                second = self.start('echo second >> order')
+                second.stderr.readline()
+                send(first.pid, number)
+                self.assertEqual((first.wait(60), second.wait(60)), (143, 0))
+                self.assertEqual((self.base / 'order').read_text().split(), ['stopped', 'second'])
 
 
 if __name__ == '__main__':
