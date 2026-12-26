@@ -363,22 +363,24 @@ enum PeekAction {
 
     /// The actions that apply to the page being peeked. A peek that isn't over
     /// a tab (in History) has nothing to split the screen with.
-    static func available(
+    static func rows(
         for url: URL, allowsSplit: Bool = true, allowsAddToPlay: Bool = AppSettings.shared.showsAddToPlay
-    ) -> [PeekAction] {
-        var actions: [PeekAction] = allowsSplit
-            ? [.newTab, .split, .backgroundTab, .copyLink]
-            : [.newTab, .backgroundTab, .copyLink]
-        if allowsAddToPlay, Tab.isYouTube(url) { actions.append(.addToPlay) }
-        return actions
+    ) -> [[PeekAction]] {
+        var rows: [[PeekAction]] = [
+            [.newTab],
+            [.backgroundTab],
+            allowsSplit ? [.copyLink, .split] : [.copyLink]
+        ]
+        if allowsAddToPlay, Tab.isYouTube(url) { rows.append([.addToPlay]) }
+        return rows
     }
 
     var title: String {
         switch self {
-        case .newTab: "Open a New Tab"
-        case .split: "Open in Split"
-        case .backgroundTab: "Open in Background Tab"
-        case .copyLink: "Copy Link"
+        case .newTab: "New Tab"
+        case .split: "Split"
+        case .backgroundTab: "Background Tab"
+        case .copyLink: "Copy URL"
         case .addToPlay: "Add Video to Play"
         }
     }
@@ -404,7 +406,7 @@ struct PeekLayout {
 
     let size: CGSize
     let bottomInset: CGFloat
-    let actions: [PeekAction]
+    let rows: [[PeekAction]]
 
     var panelWidth: CGFloat { max(1, min(380, size.width - 2 * Self.margin)) }
     var panelHeight: CGFloat { max(1, size.height - bottomInset - 2 * Self.margin) }
@@ -412,7 +414,7 @@ struct PeekLayout {
         CGPoint(x: size.width / 2, y: Self.margin + panelHeight / 2)
     }
     var actionsHeight: CGFloat {
-        let count = CGFloat(actions.count)
+        let count = CGFloat(rows.count)
         let natural = count * Self.rowHeight + max(0, count - 1)
         return min(natural, max(0, panelHeight - Self.headerHeight - Self.minimumPageHeight))
     }
@@ -479,19 +481,28 @@ struct PeekPanel<Page: View>: View {
 
             ScrollView(.vertical) {
                 VStack(spacing: 0) {
-                    ForEach(Array(layout.actions.enumerated()), id: \.offset) { index, action in
+                    ForEach(layout.rows.indices, id: \.self) { index in
                         if index > 0 { Divider() }
-                        Button { onAction(action) } label: {
-                            HStack {
-                                Text(action.title)
-                                Spacer()
-                                Image(systemName: action.icon)
+                        let row = layout.rows[index]
+                        HStack(spacing: 0) {
+                            ForEach(row, id: \.self) { action in
+                                if action != row.first { Divider() }
+                                Button { onAction(action) } label: {
+                                    HStack(spacing: 4) {
+                                        Text(action.title)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.75)
+                                        Spacer(minLength: 0)
+                                        Image(systemName: action.icon)
+                                    }
+                                    .padding(.horizontal, row.count > 1 ? 12 : 16)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .padding(.horizontal, 16)
-                            .frame(height: PeekLayout.rowHeight)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .frame(height: PeekLayout.rowHeight)
                     }
                 }
             }
@@ -548,7 +559,7 @@ struct LinkPreview: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let layout = PeekLayout(size: geometry.size, bottomInset: bottomInset, actions: PeekAction.available(for: currentURL, allowsSplit: onOpenSplit != nil))
+            let layout = PeekLayout(size: geometry.size, bottomInset: bottomInset, rows: PeekAction.rows(for: currentURL, allowsSplit: onOpenSplit != nil))
             ZStack {
                 Color.black.opacity(isVisible ? 0.35 : 0)
                     .ignoresSafeArea()
@@ -626,7 +637,7 @@ struct LinkPreview: View {
         linkMenu.open([
             HoldMenuItem(title: "Open in New Tab", icon: PeekAction.newTab.icon) { open(link, false) },
             HoldMenuItem(title: "Open in Background", icon: PeekAction.backgroundTab.icon) { open(link, true) },
-            HoldMenuItem(title: PeekAction.copyLink.title, icon: PeekAction.copyLink.icon) {
+            HoldMenuItem(title: "Copy Link", icon: PeekAction.copyLink.icon) {
                 ClipboardCache.shared.copy(link, fromPrivateTab: previewTab.isIncognito)
             }
         ], from: CGRect(origin: point, size: .zero).insetBy(dx: 0, dy: -12))
