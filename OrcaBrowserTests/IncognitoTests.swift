@@ -27,7 +27,7 @@ struct IncognitoTests {
             .domain: "incognito-test.invalid", .path: "/", .name: "private", .value: "secret"
         ]))
         await firstStore.httpCookieStore.setCookie(cookie)
-        #expect(await firstStore.httpCookieStore.allCookies().contains { $0.name == "private" })
+        #expect(try await eventually { await firstStore.httpCookieStore.allCookies().contains { $0.name == "private" } })
         #expect(await secondStore.httpCookieStore.allCookies().isEmpty)
 
         first.unload()
