@@ -454,6 +454,8 @@ else
     trap - EXIT
 fi
 
+# The index store is what Xcode's editor searches. Nothing reads it from here,
+# and writing it costs about a sixth of a full build.
 derived="$root/build"
 # Debug only: a Release build is made to be shared, so it compiles from scratch.
 compile_cache=()
@@ -472,6 +474,7 @@ if ! "$caller_root/scripts/one-build-at-a-time.sh" xcodebuild \
         ${compile_cache[@]+"${compile_cache[@]}"} \
         -skipPackagePluginValidation \
         -allowProvisioningUpdates \
+        COMPILER_INDEX_STORE_ENABLE=NO \
         ${settings[@]+"${settings[@]}"} \
         build >"$log" 2>&1; then
     grep -E "error:|BUILD FAILED" "$log" | head -20 >&2 || true

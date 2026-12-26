@@ -24,6 +24,7 @@ SIMULATOR="Orca Tests"
 SIMULATOR_TYPE="${ORCA_TEST_DEVICE_TYPE:-iPhone 17}"
 
 only=()
+names=()
 all=0
 for arg in "$@"; do
     case "$arg" in
@@ -37,6 +38,7 @@ for arg in "$@"; do
                 && ! grep -qE "class ${arg%%/*}: *XCTestCase" "$here"/../OrcaBrowserTests/*.swift; then
                 arg="$arg()"
             fi
+            names+=("$arg")
             only+=("-only-testing:OrcaBrowserTests/$arg") ;;
     esac
 done
@@ -55,6 +57,8 @@ if [[ -z "${ORCA_BUILD_LOCK_HELD:-}" ]]; then exec "$here/one-build-at-a-time.sh
 cd "$(git rev-parse --show-toplevel)"
 mkdir -p build
 log="$PWD/build/tests.log"
+results="$PWD/build/Tests.xcresult"
+rm -rf "$results"
 
 find_simulator() {
     xcrun simctl list devices available --json \
@@ -72,6 +76,7 @@ xcodebuild test \
     -destination "id=$simulator" \
     -derivedDataPath build \
     -xcconfig scripts/compile-cache.xcconfig \
+    -resultBundlePath "$results" \
     -parallel-testing-enabled NO \
     -skipPackagePluginValidation \
     -onlyUsePackageVersionsFromResolvedFile \
@@ -84,8 +89,20 @@ grep -E '\.swift:[0-9]+(:[0-9]+)?: error: |^(xcodebuild: |ld: )?error: |✘ Test
 grep -E '[✔✘] Test run with|Executed [0-9]+ tests?,|\*\* (TEST|BUILD) [A-Z ]+\*\*' "$log" | tail -3 || true
 # A misspelled name matches nothing, which xcodebuild calls a success.
 if [[ $code -eq 0 ]] && ! grep -qE '✔ Test run with [1-9]|Executed [1-9][0-9]* tests?,' "$log"; then
-    echo "No tests ran. Check the names: ${only[*]-}" >&2
+    echo "No tests ran. Check the names: ${names[*]-}" >&2
     code=1
+fi
+# Nor does it say when only one of several names matches nothing.
+if [[ $code -eq 0 && ${#names[@]} -gt 0 ]]; then
+    ran="$(xcrun xcresulttool get test-results tests --path "$results" \
+        | jq -r '.. | objects | select(.nodeType == "Test Case" and .result != "Skipped") | .nodeIdentifier // empty')" || ran=""
+    for name in "${names[@]}"; do
+        # XCTest names come back with () added.
+        if ! awk -v name="${name%()}" '{ sub(/\(\)$/, "") } $0 == name || index($0, name "/") == 1 { found = 1 } END { exit !found }' <<<"$ran"; then
+            echo "Nothing ran for $name. Check the name." >&2
+            code=1
+        fi
+    done
 fi
 echo "Full log: $log"
 exit "$code"

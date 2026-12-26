@@ -28,21 +28,51 @@ if ! lockf -s -k -t 0 "$lock" true; then
 fi
 export ORCA_BUILD_LOCK_HELD=1
 code=0
-# The inner shell marks that the lock was reached, to tell "never ran" from a
-# command that itself exits 75.
-ran="$(mktemp)"
-trap 'rm -f "$ran"' EXIT
+# `state` holds "pid" once the lock was reached, which also tells "never ran" from
+# a command that itself exits 75, and "stop" once this script was told to stop.
+state="$(mktemp -d)"
+trap 'rm -rf "$state"' EXIT
+# The inner shell gives the command a process group of its own. To stop, it ends
+# that whole group and keeps the lock until the last of it is gone, so the next
+# build never starts beside the remains of this one.
 lockf -s -k -t "$wait" "$lock" bash -c '
-    printf "%s since %s (pid %s)" "$PWD" "$(date +%H:%M)" "$$" > "$1"
-    echo ran > "$2"
+    lock="$1" state="$2"
     shift 2
-    exec "$@"' _ "$lock" "$ran" "$@" &
+    set -m
+    stop() {
+        trap "" TERM
+        group="$!"
+        if [[ -n "$group" ]]; then
+            kill -TERM -- "-$group" 2>/dev/null
+            for ((i = 0; i < 300; i++)); do
+                kill -0 -- "-$group" 2>/dev/null || exit 143
+                sleep 0.1
+            done
+            kill -KILL -- "-$group" 2>/dev/null
+        fi
+        exit 143
+    }
+    trap stop TERM
+    echo "$$" > "$state/pid"
+    if [[ -e "$state/stop" ]]; then exit 143; fi
+    printf "%s since %s (pid %s)" "$PWD" "$(date +%H:%M)" "$$" > "$lock"
+    "$@" </dev/null &
+    set +m  # or it reports the finished job
+    wait "$!"' _ "$lock" "$state" "$@" &
 child=$!
 # Stopping this script stops the build, or stops waiting for a turn. Otherwise
 # it would build later with nobody looking.
-trap 'pkill -TERM -P "$child" || true; kill "$child" 2>/dev/null || true; exit 143' TERM INT HUP
+stop() {
+    trap '' TERM INT HUP
+    touch "$state/stop"
+    if [[ -s "$state/pid" ]]; then kill -TERM "$(cat "$state/pid")" 2>/dev/null || true
+    else kill "$child" 2>/dev/null || true; fi
+    wait "$child" 2>/dev/null || true
+    exit 143
+}
+trap stop TERM INT HUP
 wait "$child" || code=$?
-if [[ ! -s "$ran" ]]; then
+if [[ ! -s "$state/pid" ]]; then
     echo "Another build has held this Mac for over $wait seconds, so nothing ran: $(cat "$lock" 2>/dev/null || true)" >&2
     exit 75
 fi
