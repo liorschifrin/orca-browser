@@ -54,7 +54,7 @@ struct DictationWebTests {
                 dictation.keep(words)
                 dictation.insertSaved()
                 guard dictation.savedText == nil else { return false }
-                return try await eventually(within: .seconds(3)) { try await boxText() != before }
+                return try await eventually(checks: 30) { try await boxText() != before }
             }
             return try await boxText()
         }

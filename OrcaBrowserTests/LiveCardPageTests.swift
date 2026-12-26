@@ -63,7 +63,7 @@ struct LiveCardPageTests {
         try #require(try await eventually { await envTop() != nil })
         // Time for a wrong safe area to reach the page, then for a slow Mac to settle.
         try await Task.sleep(for: .milliseconds(600))
-        _ = try await eventually(within: .seconds(10)) { await envTop() == "0px" }
+        _ = try await eventually(checks: 100) { await envTop() == "0px" }
         #expect(web.safeAreaInsets == .zero)
         #expect(await envTop() == "0px")
 
