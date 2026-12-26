@@ -62,6 +62,8 @@ final class AppSettings {
     static let limitsReelsKey = "limitsReels"
     private static let reelLimitKey = "reelLimit"
     static let instagramFollowingOnlyKey = "instagramFollowingOnly"
+    static let limitsXPostsKey = "limitsXPosts"
+    private static let xPostLimitKey = "xPostLimit"
     private static let blockAdsKey = "blockAds"
     private static let blockTrackersKey = "blockTrackers"
     private static let blockCookieBannersKey = "blockCookieBanners"
@@ -242,6 +244,17 @@ final class AppSettings {
         didSet { defaults.set(instagramFollowingOnly, forKey: Self.instagramFollowingOnlyKey) }
     }
 
+    /// Limits how many posts you can see a day on X's home page
+    /// (`XPostLimit`). On by default.
+    var limitsXPosts: Bool {
+        didSet { defaults.set(limitsXPosts, forKey: Self.limitsXPostsKey) }
+    }
+
+    /// How many posts a day. 50 by default.
+    var xPostLimit: Int {
+        didSet { defaults.set(xPostLimit, forKey: Self.xPostLimitKey) }
+    }
+
     /// Blocks ads in every tab. On by default.
     var blockAds: Bool {
         didSet { defaults.set(blockAds, forKey: Self.blockAdsKey) }
@@ -334,6 +347,8 @@ final class AppSettings {
         limitsReels = defaults.object(forKey: Self.limitsReelsKey) as? Bool ?? true
         reelLimit = max(1, defaults.object(forKey: Self.reelLimitKey) as? Int ?? 20)
         instagramFollowingOnly = defaults.object(forKey: Self.instagramFollowingOnlyKey) as? Bool ?? true
+        limitsXPosts = defaults.object(forKey: Self.limitsXPostsKey) as? Bool ?? true
+        xPostLimit = max(1, defaults.object(forKey: Self.xPostLimitKey) as? Int ?? 50)
         blockAds = defaults.object(forKey: Self.blockAdsKey) as? Bool ?? true
         blockTrackers = defaults.object(forKey: Self.blockTrackersKey) as? Bool ?? true
         blockCookieBanners = defaults.object(forKey: Self.blockCookieBannersKey) as? Bool ?? true

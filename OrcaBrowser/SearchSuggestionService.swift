@@ -24,6 +24,11 @@ struct SearchSuggestionRequest: Equatable, Sendable {
         return Self(query: query, template: template, providerID: provider?.id, inEnglish: inEnglish)
     }
 
+    /// The same site asked about more typing: its last answer can stay up meanwhile.
+    func continues(_ other: Self) -> Bool {
+        template == other.template && providerID == other.providerID && inEnglish == other.inEnglish
+    }
+
     var url: URL? {
         guard let url = SearchProvider.url(filling: template, with: query) else { return nil }
         // Google answers in the language Google Search is set to open in.

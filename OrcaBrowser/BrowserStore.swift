@@ -547,10 +547,18 @@ final class BrowserStore {
         }
     }
 
-    /// Applies the Instagram settings and reel count the same way.
-    func applyInstagramSettings(_ settings: InstagramLimits.PageSettings?) {
+    /// Applies the Instagram settings and reel count the same way. Only
+    /// Incognito tabs learn which reels were counted in Incognito.
+    func applyInstagramSettings(_ settings: AppSettings) {
         for tab in liveTabs {
-            tab.setInstagram(settings)
+            tab.setInstagram(InstagramLimits.pageSettings(settings, budget: DailyBudget.reels, isPrivate: tab.isIncognito))
+        }
+    }
+
+    /// Applies the X post limit and count the same way.
+    func applyXPostLimit(_ settings: AppSettings) {
+        for tab in liveTabs {
+            tab.setXPostLimit(XPostLimit.pageSettings(settings, budget: DailyBudget.xPosts, isPrivate: tab.isIncognito))
         }
     }
 

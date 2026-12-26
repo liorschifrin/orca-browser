@@ -211,6 +211,32 @@ struct TabArchiveTests {
         #expect(saved.splits.contains(TabSplit(top: top.id, bottom: bottom.id)))
     }
 
+    /// Closing one page from the divider's menu: Undo puts it back beside the other.
+    @Test func oneClosedPageOfASplitComesBackIntoIt() async throws {
+        let store = BrowserStore()
+        await store.restoreSession()
+        store.open("https://example.com/half-top")
+        let top = try #require(store.selectedTab)
+        store.open("https://example.com/half-bottom")
+        let bottom = try #require(store.selectedTab)
+        store.select(top)
+        store.openSplit(with: bottom)
+        defer {
+            store.save()
+            for tab in store.tabs { tab.teardown() }
+            for id in [top.id, bottom.id] {
+                if let left = store.archivedTabs.first(where: { $0.id == id }) { try? store.deleteArchived(left) }
+            }
+        }
+
+        store.close(bottom)
+        #expect(store.selectedTabID == top.id)
+        #expect(store.visibleSplit == nil)
+        #expect(store.archivedTabs.contains { $0.id == bottom.id })
+        await store.undoCloseAndWait()
+        #expect(store.split(of: top.id) == TabSplit(top: top.id, bottom: bottom.id))
+    }
+
     @Test func pagesPutTogetherWhileRestoringStayTogether() async throws {
         let first = BrowserStore()
         await first.restoreSession()

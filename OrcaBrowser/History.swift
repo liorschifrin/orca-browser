@@ -4,7 +4,7 @@ import UIKit
 /// One page you've visited. There is a single row per address: visiting it
 /// again moves it to the top and counts the visit.
 @Model
-final class HistoryEntry {
+nonisolated final class HistoryEntry {
     #Unique<HistoryEntry>([\.urlString])
     #Index<HistoryEntry>([\.lastVisited])
 
@@ -213,6 +213,43 @@ final class HistoryStore {
            !HistoryTitleTracker.isStandIn(existing.title, for: url) { return }
         existing.title = cleanTitle
         scheduleSave()
+    }
+
+    /// Every page in History that passes `isWanted`, for finding them again
+    /// from search. Read in the background, as there can be thousands.
+    /// Entries waiting to be deleted are left out.
+    func pages(where isWanted: @escaping @Sendable (URL) -> Bool) async -> [PageSearch.Page] {
+        // The background only sees what's been saved.
+        if context.hasChanges { save() }
+        let container = container
+        let hidden = hiddenIDs
+        return await Task.detached(priority: .userInitiated) {
+            let entries = (try? ModelContext(container).fetch(FetchDescriptor<HistoryEntry>())) ?? []
+            return entries.compactMap { entry -> PageSearch.Page? in
+                guard !hidden.contains(entry.persistentModelID), let url = entry.url, isWanted(url) else { return nil }
+                return PageSearch.Page(source: .history, url: url, title: entry.title,
+                                       date: entry.lastVisited, visits: entry.visitCount)
+            }
+        }.value
+    }
+
+    /// Removes a page from History, under every address that counts as the
+    /// same page in search. Undoable from History for a few seconds.
+    func hidePage(at url: URL) {
+        guard let (_, host) = Self.key(for: url) else { return }
+        let page = PageSearch.dedupeKey(for: url)
+        let descriptor = FetchDescriptor<HistoryEntry>(predicate: #Predicate { $0.host == host })
+        let entries = ((try? context.fetch(descriptor)) ?? []).filter { entry in
+            entry.url.map(PageSearch.dedupeKey) == page
+        }
+        hide(ids: Set(entries.map(\.persistentModelID)))
+    }
+
+    /// The site's saved icon, if a page of it was visited.
+    func iconData(forHost host: String) -> Data? {
+        var descriptor = FetchDescriptor<HistoryIcon>(predicate: #Predicate { $0.host == host })
+        descriptor.fetchLimit = 1
+        return (try? context.fetch(descriptor))?.first?.data
     }
 
     /// Takes entries out of the list now; they're deleted for good once the

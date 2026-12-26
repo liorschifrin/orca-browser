@@ -1,7 +1,7 @@
 import Foundation
 
 /// Gives someone new a plain browser. Some switches start on because their
-/// owner wants them (waits on YouTube, a reel limit); on a new install they
+/// owner wants them (waits on YouTube, reel and post limits); on a new install they
 /// start off and the setup screen offers them. An install that was already in
 /// use keeps everything as it was.
 enum FirstRun {
@@ -18,6 +18,7 @@ enum FirstRun {
         defaults.set(false, forKey: AppSettings.slowsDownYouTubeKey)
         defaults.set(false, forKey: AppSettings.limitsReelsKey)
         defaults.set(false, forKey: AppSettings.instagramFollowingOnlyKey)
+        defaults.set(false, forKey: AppSettings.limitsXPostsKey)
         defaults.set(false, forKey: AppSettings.showsAddToPlayKey)
         // Left unset, it would follow Hide Shorts on the next launch.
         defaults.set(false, forKey: AppSettings.opensShortsAsVideosKey)

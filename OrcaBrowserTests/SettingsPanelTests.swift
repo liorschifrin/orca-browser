@@ -50,8 +50,8 @@ final class SettingsPanelTests: XCTestCase {
 
     func testPageUnderAFingerStaysWithinTheStrip() {
         XCTAssertEqual(SettingsPage.at(x: -40, width: 360), .search)
-        XCTAssertEqual(SettingsPage.at(x: 59, width: 360), .search)
-        XCTAssertEqual(SettingsPage.at(x: 61, width: 360), .voice)
+        XCTAssertEqual(SettingsPage.at(x: 51, width: 360), .search)
+        XCTAssertEqual(SettingsPage.at(x: 52, width: 360), .voice)
         XCTAssertEqual(SettingsPage.at(x: 500, width: 360), .data)
     }
 
