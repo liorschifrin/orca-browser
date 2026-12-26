@@ -205,7 +205,6 @@ struct CountdownSettingsRows: View {
 /// a way to start it over.
 struct InstagramSettingsPage: View {
     @Bindable var settings: AppSettings
-    var budget = ReelBudget.shared
 
     var body: some View {
         SettingsGroup {
@@ -217,19 +216,47 @@ struct InstagramSettingsPage: View {
                            help: "Counts every reel you swipe to, and a video in the feed once it plays for 20 seconds. Reels from your messages are free.")
             if settings.limitsReels {
                 SettingsStepper("Reels a day", value: $settings.reelLimit, in: 1...200)
-                SettingsRow(title: "Watched today", help: "Starts over at 6 AM.") {
-                    Text("\(budget.seen().count) of \(settings.reelLimit)")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                    if !budget.seen().isEmpty {
-                        Button("Reset") {
-                            UISelectionFeedbackGenerator().selectionChanged()
-                            budget.reset()
-                        }
-                        .buttonStyle(SettingsSmallButtonStyle())
-                        .accessibilityLabel("Reset today's count")
-                    }
+                TodayCountRow(title: "Watched today", limit: settings.reelLimit, budget: DailyBudget.reels)
+            }
+        }
+    }
+}
+
+/// The X settings (`XPostLimit`), with today's post count and a way to start
+/// it over. Keep X in Orca is with the other pop-up blocking.
+struct XSettingsPage: View {
+    @Bindable var settings: AppSettings
+
+    var body: some View {
+        SettingsGroup {
+            SettingsToggle("Daily post limit", isOn: $settings.limitsXPosts,
+                           help: "Ends the home page after this many posts, across For You, Following and your lists. Profiles, search and posts you open don't count.")
+            if settings.limitsXPosts {
+                SettingsStepper("Posts a day", value: $settings.xPostLimit, in: 5...500, step: 5)
+                TodayCountRow(title: "Seen today", limit: settings.xPostLimit, budget: DailyBudget.xPosts)
+            }
+        }
+    }
+}
+
+/// How much of a daily limit is used up, with a button to start it over.
+private struct TodayCountRow: View {
+    let title: String
+    let limit: Int
+    let budget: DailyBudget
+
+    var body: some View {
+        SettingsRow(title: title, help: "Starts over at 6 AM.") {
+            Text("\(budget.seen().count) of \(limit)")
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+            if !budget.seen().isEmpty {
+                Button("Reset") {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    budget.reset()
                 }
+                .buttonStyle(SettingsSmallButtonStyle())
+                .accessibilityLabel("Reset today's count")
             }
         }
     }
