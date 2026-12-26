@@ -56,6 +56,8 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
             RedditPrompt.userScript(enabled: AppSettings.shared.blockRedditPrompt)
         )
         configuration.userContentController.addUserScript(XAppPrompt.userScript)
+        // Which text box has focus, so dictation types only into the one it was started in.
+        DictationWebFocus.install(on: configuration.userContentController)
 
         webView = PageWebView(frame: .zero, configuration: configuration)
         super.init()
