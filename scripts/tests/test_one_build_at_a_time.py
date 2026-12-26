@@ -67,6 +67,17 @@ class OneBuildAtATimeTests(unittest.TestCase):
         self.assertEqual(self.start('true').wait(60), 0)
         self.assertFalse((self.base / 'ran').exists())
 
+    def test_stopping_a_build_ends_all_of_it_before_the_next_starts(self):
+        # The innermost shell stands in for xcodebuild under run-tests.sh, slow to stop.
+        inner = "trap 'sleep 2; echo stopped >> order; exit' TERM; touch on; while :; do sleep 0.1; done"
+        first = self.start(f'bash -c "{inner}"; true')
+        self.wait_for('on')
+        second = self.start('echo second >> order')
+        second.stderr.readline()
+        first.send_signal(signal.SIGTERM)
+        self.assertEqual((first.wait(60), second.wait(60)), (143, 0))
+        self.assertEqual((self.base / 'order').read_text().split(), ['stopped', 'second'])
+
 
 if __name__ == '__main__':
     unittest.main()
