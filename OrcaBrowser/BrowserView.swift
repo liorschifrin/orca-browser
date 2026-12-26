@@ -973,6 +973,9 @@ struct BrowserView: View {
     }
 
     private func openVoiceQuery(_ url: URL) {
+        // Leaving the app may lock the incognito window before the Task runs.
+        let origin = store.submissionOrigin(replacing: false)
+        let isIncognito = store.selectedTab?.isIncognito ?? false
         tutorial.did(.voice)
         Task {
             if url.scheme == "com.openai.chat" {
@@ -985,7 +988,7 @@ struct BrowserView: View {
                 return
             }
             closeSearch()
-            store.open(url.absoluteString)
+            guard store.apply(SearchSubmission(text: url.absoluteString), from: origin, isIncognito: isIncognito, splitsWith: nil) else { return }
             closeSwitcher()
         }
     }
@@ -1127,16 +1130,12 @@ struct BrowserView: View {
         let replacing = !inSplit && (editingURL != nil || (replaceGoogleSearchOnSubmit
             && store.selectedTab?.isIncognito == isIncognito))
         let splitsWith = inSplit ? store.selectedTab : nil
+        let origin = store.submissionOrigin(replacing: replacing)
         closeSearch()
         tutorial.did(.search)
         Task {
-            if replacing, let tab = store.selectedTab,
-               let url = submission.resolvedURL {
-                tab.load(url, input: submission.text, providerID: submission.providerID)
-            } else {
-                store.open(submission, isIncognito: isIncognito)
-                if let splitsWith { store.pairWithCurrent(splitsWith) }
-            }
+            // Leaving the app may lock the incognito window first.
+            guard store.apply(submission, from: origin, isIncognito: isIncognito, splitsWith: splitsWith) else { return }
             closeSwitcher()
         }
     }
