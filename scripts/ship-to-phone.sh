@@ -455,6 +455,11 @@ else
 fi
 
 derived="$root/build"
+# Debug only: a Release build is made to be shared, so it compiles from scratch.
+compile_cache=()
+if [[ "$configuration" == Debug && -f scripts/compile-cache.xcconfig ]]; then
+    compile_cache=(-xcconfig scripts/compile-cache.xcconfig)
+fi
 log="$derived/ship-to-phone.log"
 mkdir -p "$derived"
 echo "Building $branch @ $commit as $slot_name ($configuration)..."
@@ -464,6 +469,7 @@ if ! "$caller_root/scripts/one-build-at-a-time.sh" xcodebuild \
         -configuration "$configuration" \
         -destination 'generic/platform=iOS' \
         -derivedDataPath "$derived" \
+        ${compile_cache[@]+"${compile_cache[@]}"} \
         -skipPackagePluginValidation \
         -allowProvisioningUpdates \
         ${settings[@]+"${settings[@]}"} \
