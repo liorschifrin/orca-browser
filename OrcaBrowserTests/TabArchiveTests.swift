@@ -66,11 +66,11 @@ struct TabArchiveTests {
         let storage = TabArchive(directory: directory)
         try storage.save([entry()])
         try Data("invalid json".utf8).write(to: directory.appending(path: "archive.json"))
-        #expect(storage.loadSettingAsideUnreadable().isEmpty)
+        #expect(try storage.loadSettingAsideUnreadable().isEmpty)
         #expect(try storage.load().isEmpty)
         // A second unreadable list is set aside too, without replacing the first.
         try Data("also invalid".utf8).write(to: directory.appending(path: "archive.json"))
-        #expect(storage.loadSettingAsideUnreadable().isEmpty)
+        #expect(try storage.loadSettingAsideUnreadable().isEmpty)
         let asides = try FileManager.default.contentsOfDirectory(atPath: directory.path)
             .filter { $0.hasPrefix("archive.unreadable") }
             .map { try Data(contentsOf: directory.appending(path: $0)) }
