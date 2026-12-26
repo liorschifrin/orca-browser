@@ -373,20 +373,25 @@ final class Dictation {
     struct Target {
         private(set) weak var responder: UIResponder?
         private let isWebPage: Bool
+        private weak var webView: WKWebView?
         private let webElement: String?
 
         init(_ responder: UIResponder) {
             self.responder = responder
-            isWebPage = (responder as? UIView).map { view in
-                sequence(first: view, next: \.superview).contains { $0 is WKWebView }
-            } ?? false
-            webElement = isWebPage ? DictationWebFocus.element : nil
+            let webView = (responder as? UIView).flatMap { view in
+                sequence(first: view, next: \.superview).first { $0 is WKWebView } as? WKWebView
+            }
+            isWebPage = webView != nil
+            self.webView = webView
+            webElement = webView.flatMap(DictationWebFocus.element(in:))
         }
 
         /// The keyboard is still in the same field.
         var hasFocus: Bool {
             guard let responder, responder.isFirstResponder else { return false }
-            return !isWebPage || DictationWebFocus.element == webElement
+            guard isWebPage else { return true }
+            guard let webView else { return false }
+            return DictationWebFocus.element(in: webView) == webElement
         }
     }
 }
@@ -398,8 +403,14 @@ final class Dictation {
 enum DictationWebFocus {
     static let world = WKContentWorld.world(name: "OrcaDictation")
     static let messageName = "dictationFocus"
-    /// The element that took focus last, on any page: there's one keyboard.
-    private(set) static var element: String?
+    /// The element that took focus last in each web view. A page in the
+    /// background (another tab, the other side of a split) can move focus
+    /// without the keyboard, so each page keeps its own.
+    private static let elements = NSMapTable<WKWebView, NSString>.weakToStrongObjects()
+
+    static func element(in webView: WKWebView) -> String? {
+        elements.object(forKey: webView) as String?
+    }
 
     static let userScript = WKUserScript(
         source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world
@@ -413,23 +424,39 @@ enum DictationWebFocus {
     /// Holds nothing, so the web view holding it keeps nothing else alive.
     private final class Handler: NSObject, WKScriptMessageHandler {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard let name = message.body as? String else { return }
-            DictationWebFocus.element = name
+            guard let name = message.body as? String, let webView = message.webView else { return }
+            DictationWebFocus.elements.setObject(name as NSString, forKey: webView)
         }
     }
 
+    /// Only focus the browser moved counts, not events a page makes up. The
+    /// element named is the one that really has focus, found down through
+    /// shadow roots. Focus moving inside a shadow root isn't heard outside
+    /// it, so each open root on the way is listened to as well. A closed
+    /// root shows only its host, so its fields are all one to this.
     /// Names are told apart across frames by a random part each frame picks.
-    /// A field inside a shadow root is named for itself, not for its host.
     private static let source = """
     (function() {
       var frame = Math.random().toString(36).slice(2);
-      var names = new WeakMap(), count = 0;
-      document.addEventListener('focusin', function(event) {
-        var element = (event.composedPath && event.composedPath()[0]) || event.target;
+      var names = new WeakMap(), count = 0, heard = new WeakSet();
+      function listen(target) {
+        if (heard.has(target)) { return; }
+        heard.add(target);
+        target.addEventListener('focusin', report, true);
+      }
+      function report(event) {
+        if (!event.isTrusted) { return; }
+        var element = document.activeElement;
+        while (element && element.shadowRoot && element.shadowRoot.activeElement) {
+          listen(element.shadowRoot);
+          element = element.shadowRoot.activeElement;
+        }
+        element = element || event.target;
         var name = names.get(element);
         if (!name) { name = frame + ':' + (++count); names.set(element, name); }
         window.webkit.messageHandlers.\(messageName).postMessage(name);
-      }, true);
+      }
+      listen(document);
     })();
     """
 }
