@@ -149,6 +149,23 @@ struct TabSplitTests {
         #expect(b.lastViewed > .distantPast)
     }
 
+    /// However the split is left, the other half counts as just seen, so
+    /// auto-archive measures its inactivity from then.
+    @Test func leavingASplitRefreshesTheOtherHalfsOpenedDate() {
+        let (a, b) = (page(), page())
+        let store = store(with: [a, b])
+        defer { for tab in store.tabs { tab.teardown() } }
+        store.openSplit(with: a)
+        b.lastOpenedAt = .distantPast
+        store.open("about:blank#new")
+        #expect(b.lastOpenedAt > .distantPast)
+
+        store.select(a)
+        b.lastOpenedAt = .distantPast
+        store.endSplit(keeping: a)
+        #expect(b.lastOpenedAt > .distantPast)
+    }
+
     @Test func theOtherPagesHiddenPreviewGoesFirst() throws {
         let (a, b) = (page(), page())
         let store = store(with: [a, b])
