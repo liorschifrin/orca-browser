@@ -1,0 +1,49 @@
+#!/bin/bash
+# Runs a command once no other Orca build or test run is going on this Mac.
+#
+#   scripts/one-build-at-a-time.sh xcodebuild build ...
+#
+# One build already uses every core. Two at once take far longer than one after
+# the other, and tests that wait for a page to load start to fail. All worktrees
+# share the lock, and it frees itself if the command crashes or is stopped.
+#
+# Waits up to ORCA_BUILD_WAIT seconds (default 1800), then exits 75 without
+# running anything. Otherwise it exits with the command's own code.
+
+set -euo pipefail
+
+if [[ $# -eq 0 ]]; then awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 2; fi
+
+# Already inside the lock (a script that takes it calling another that does).
+if [[ -n "${ORCA_BUILD_LOCK_HELD:-}" ]]; then exec "$@"; fi
+
+slots="${ORCA_SLOTS_DIR:-$HOME/.orca-slots}"
+lock="$slots/xcodebuild.lock"
+wait="${ORCA_BUILD_WAIT:-1800}"
+mkdir -p "$slots"
+
+# The lock file says who holds it, for the message below. It is read only as a hint.
+if ! lockf -s -k -t 0 "$lock" true; then
+    echo "Waiting for another build on this Mac: $(cat "$lock" 2>/dev/null || true)" >&2
+fi
+export ORCA_BUILD_LOCK_HELD=1
+code=0
+# The inner shell marks that the lock was reached, to tell "never ran" from a
+# command that itself exits 75.
+ran="$(mktemp)"
+trap 'rm -f "$ran"' EXIT
+lockf -s -k -t "$wait" "$lock" bash -c '
+    printf "%s since %s (pid %s)" "$PWD" "$(date +%H:%M)" "$$" > "$1"
+    echo ran > "$2"
+    shift 2
+    exec "$@"' _ "$lock" "$ran" "$@" &
+child=$!
+# Stopping this script stops the build, or stops waiting for a turn. Otherwise
+# it would build later with nobody looking.
+trap 'pkill -TERM -P "$child" || true; kill "$child" 2>/dev/null || true; exit 143' TERM INT HUP
+wait "$child" || code=$?
+if [[ ! -s "$ran" ]]; then
+    echo "Another build has held this Mac for over $wait seconds, so nothing ran: $(cat "$lock" 2>/dev/null || true)" >&2
+    exit 75
+fi
+exit "$code"
