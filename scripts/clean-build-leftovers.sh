@@ -93,10 +93,17 @@ worktree_finished() {
     tracked="$(git -C "$worktree" ls-files build)" || return 1
     [[ -z "$tracked" ]] && git -C "$worktree" check-ignore -q build/
 }
+# Asks again about this one branch, whose pull request may have been reopened since.
+worktree_still_finished() {
+    local branch reopened
+    branch="$(git -C "$worktree" symbolic-ref --quiet --short HEAD)" || return 1
+    reopened="$(gh pr list --state open --head "$branch" --json number --jq length)" || return 1
+    [[ "$reopened" == 0 ]] && worktree_finished
+}
 while IFS= read -r worktree; do
     [[ -d "$worktree/build" && "$worktree" != "$PWD" ]] || continue
     worktree_finished || continue
-    found "build/ of finished branch $(git -C "$worktree" branch --show-current)" "$worktree/build" worktree_finished rm -rf "$worktree/build"
+    found "build/ of finished branch $(git -C "$worktree" branch --show-current)" "$worktree/build" worktree_still_finished rm -rf "$worktree/build"
 done < <(git worktree list --porcelain | sed -n 's/^worktree //p')
 
 now="$(date +%s)"
@@ -105,21 +112,25 @@ days_unused() {
     local record used
     record="$(plutil -extract lastUsedAt raw "$devices/$udid/device.plist" 2>/dev/null)" || return 1
     record="$(date -j -u -f %Y-%m-%dT%H:%M:%SZ "$record" +%s 2>/dev/null)" || return 1
-    used="$({ echo "$record"; stat -f %m "$devices/$udid/device.plist" "$devices/$udid/data"; } 2>/dev/null | sort -n | tail -1)"
+    used="$({ echo "$record"; stat -f %m "$devices/$udid/device.plist" "$devices/$udid/data"; } 2>/dev/null | sort -n | tail -1)" || return 1
     echo $(( (now - used) / 86400 ))
+}
+# The simulators this may delete: turned off, and named like a thread's own.
+candidates() {
+    xcrun simctl list devices --json \
+        | jq -r '.devices[][] | select((.name | startswith("Orca ")) and .name != "Orca Tests" and .state == "Shutdown") | [.udid, .name] | @tsv'
 }
 simulator_unused() {
     local days state
     days="$(days_unused)" && [[ $days -ge $keep_days ]] || return 1
-    state="$(xcrun simctl list devices --json | jq -r --arg id "$udid" '.devices[][] | select(.udid == $id) | .state')" || return 1
-    [[ "$state" == Shutdown ]]
+    state="$(candidates)" || return 1
+    grep -qxF "$udid"$'\t'"$name" <<<"$state"
 }
 while IFS=$'\t' read -r udid name; do
     [[ -n "$udid" && -d "$devices/$udid" ]] || continue
     days="$(days_unused)" && [[ $days -ge $keep_days ]] || continue
     found "simulator \"$name\", unused for $days days" "$devices/$udid" simulator_unused xcrun simctl delete "$udid"
-done < <(xcrun simctl list devices --json \
-    | jq -r '.devices[][] | select((.name | startswith("Orca ")) and .name != "Orca Tests" and .state == "Shutdown") | [.udid, .name] | @tsv')
+done < <(candidates)
 
 if [[ $total -eq 0 ]]; then echo "Nothing left behind."
 elif [[ $delete -eq 1 ]]; then echo "Freed about $((total / 1024)) GB."
