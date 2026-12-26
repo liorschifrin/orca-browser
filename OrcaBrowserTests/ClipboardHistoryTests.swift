@@ -266,9 +266,9 @@ struct ClipboardReadAfterClearingTests {
             try #require(waiting != nil)
         }
 
-        /// Ends the read with `text` as the clipboard's contents.
-        func finish(with text: String) {
-            let count = UIPasteboard.general.changeCount
+        /// Ends the read with `text` as the clipboard's contents at change
+        /// `count`, by default the current one.
+        func finish(with text: String, at count: Int = UIPasteboard.general.changeCount) {
             waiting?.resume(returning: ClipboardCache.Snapshot(
                 before: count, after: count, hasText: true, text: text, duration: 1,
                 wantsImage: false, image: nil, isConcealed: false, types: []
@@ -327,6 +327,29 @@ struct ClipboardReadAfterClearingTests {
 
         try await waitForSuggestion("copied while saving was off", in: cache)
         #expect(history.items.isEmpty)
+    }
+
+    @Test func aCopyMadeAfterClearAllDuringTheSameReadIsStillSaved() async throws {
+        let history = ClipboardHistory(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let reads = HeldReads()
+        let cache = try await makeCache(history, try makeSettings(), reads)
+
+        cache.refresh(userInitiated: true)
+        try await reads.waitForRead()
+        history.clear()
+        let countAtClear = UIPasteboard.general.changeCount
+        UIPasteboard.general.string = "copied after clearing"
+        for _ in 0..<100 where UIPasteboard.general.changeCount == countAtClear {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // The held read saw the clipboard as it was at the clear. The
+        // clipboard has moved on since, so the same refresh reads again.
+        reads.finish(with: "copied before clearing", at: countAtClear)
+        try await reads.waitForRead()
+        reads.finish(with: "copied after clearing")
+
+        try await waitForSuggestion("copied after clearing", in: cache)
+        #expect(history.items.map(\.text) == ["copied after clearing"])
     }
 
     @Test func aCopyAfterClearAllIsStillSaved() async throws {

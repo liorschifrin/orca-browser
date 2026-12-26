@@ -64,9 +64,9 @@ final class ClipboardHistory {
     private(set) var items: [ClipboardItem]
     /// Feedback for an explicit copy or a failed insertion.
     private(set) var notice: ClipboardNotice?
-    /// Goes up whenever the history is cleared, so a clipboard read that
-    /// began before can't put what it found back in.
-    @ObservationIgnored private(set) var generation = 0
+    /// Marks each clear, so a clipboard read that began before can't put
+    /// back what was already on the clipboard then.
+    @ObservationIgnored private(set) var lastCleared = ClipboardHistoryReset()
 
     @ObservationIgnored private let directory: URL
     @ObservationIgnored private let maxItems: Int
@@ -242,7 +242,7 @@ final class ClipboardHistory {
         removeFiles(for: items)
         items = []
         notice = nil
-        generation += 1
+        lastCleared.mark()
         scheduleSave()
     }
 
@@ -339,5 +339,24 @@ private extension UIResponder {
         captured = nil
         UIApplication.shared.sendAction(#selector(captureAsFirstResponder), to: nil, from: nil, for: nil)
         return captured
+    }
+}
+
+/// A moment the clipboard history was cleared or its saving switched, and how
+/// far the clipboard had got then. A read that began before it may save only
+/// what was copied after it.
+struct ClipboardHistoryReset: Equatable {
+    private(set) var count = 0
+    private(set) var changeCount = -1
+
+    mutating func mark() {
+        count += 1
+        changeCount = UIPasteboard.general.changeCount
+    }
+
+    /// Whether a read that began at `start` may save the clipboard contents
+    /// from change `readCount`.
+    func allows(_ readCount: Int, readSince start: Self) -> Bool {
+        self == start || readCount > changeCount
     }
 }

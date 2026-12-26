@@ -206,10 +206,10 @@ final class ClipboardCache {
         let count = UIPasteboard.general.changeCount
         guard count != cachedChangeCount, count != deniedChangeCount else { return }
         text = ""
-        // Taken once for all the retries: clearing the history or switching
-        // saving meanwhile means what this refresh finds was already on the
-        // clipboard then, so it must not go into the history afterwards.
-        let generation = historyGeneration
+        // Clearing the history or switching saving during this refresh means
+        // what was on the clipboard then must not go into the history, though
+        // a copy made afterwards, which a retry may read, still should.
+        let resets = historyResets
         refreshTask = Task {
             defer { if !Task.isCancelled { refreshTask = nil } }
             var deniedCount: Int?
@@ -249,14 +249,14 @@ final class ClipboardCache {
                             cachedChangeCount = snapshot.after
                             deniedCount = nil
                             learnAccess(from: snapshot, afterPrompt: wasPrompted)
-                            remember(snapshot, wasPrivate: wasPrivate, generation: generation)
+                            remember(snapshot, wasPrivate: wasPrivate, since: resets)
                         }
                     } else if !snapshot.hasText {
                         text = ""
                         if !isImagePending {
                             cachedChangeCount = snapshot.after
                             deniedCount = nil
-                            remember(snapshot, wasPrivate: wasPrivate, generation: generation)
+                            remember(snapshot, wasPrivate: wasPrivate, since: resets)
                         }
                     } else {
                         deniedCount = snapshot.after
@@ -284,15 +284,19 @@ final class ClipboardCache {
         }
     }
 
-    /// Changes whenever the history is cleared or saving is switched.
-    private var historyGeneration: (cleared: Int, switched: Int) {
-        (history.generation, settings.clipboardHistoryGeneration)
+    private var historyResets: (cleared: ClipboardHistoryReset, switched: ClipboardHistoryReset) {
+        (history.lastCleared, settings.clipboardHistorySwitched)
     }
 
-    private func remember(_ snapshot: Snapshot, wasPrivate: Bool, generation: (cleared: Int, switched: Int)) {
+    private func remember(
+        _ snapshot: Snapshot, wasPrivate: Bool,
+        since resets: (cleared: ClipboardHistoryReset, switched: ClipboardHistoryReset)
+    ) {
         lastTypes = snapshot.types
         lastWasConcealed = snapshot.isConcealed
-        guard generation == historyGeneration, snapshot.after != historyWriteCount, Self.shouldRemember(
+        guard history.lastCleared.allows(snapshot.after, readSince: resets.cleared),
+              settings.clipboardHistorySwitched.allows(snapshot.after, readSince: resets.switched),
+              snapshot.after != historyWriteCount, Self.shouldRemember(
             isEnabled: settings.savesClipboardHistory,
             isConcealed: snapshot.isConcealed
         ) else { return }
