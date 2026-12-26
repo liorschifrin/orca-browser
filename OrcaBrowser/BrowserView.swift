@@ -1184,7 +1184,9 @@ struct BrowserView: View {
             items.append(HoldMenuItem(title: PeekAction.split.title, icon: PeekAction.split.icon) { openPage(match, inSplit: true) })
         }
         items.append(HoldMenuItem(title: PeekAction.copyLink.title, icon: PeekAction.copyLink.icon) {
-            ClipboardCache.shared.copy(match.url)
+            // An open incognito tab's link stays private, as Peek's does.
+            let isIncognito = store.tabs.first(where: { $0.id == match.tabID })?.isIncognito == true
+            ClipboardCache.shared.copy(match.url, fromPrivateTab: isIncognito)
         })
         switch match.source {
         case .open:

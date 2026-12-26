@@ -637,7 +637,9 @@ struct LinkPreview: View {
         linkMenu.open([
             HoldMenuItem(title: "Open in New Tab", icon: PeekAction.newTab.icon) { open(link, false) },
             HoldMenuItem(title: "Open in Background", icon: PeekAction.backgroundTab.icon) { open(link, true) },
-            HoldMenuItem(title: "Copy Link", icon: PeekAction.copyLink.icon) { ClipboardCache.shared.copy(link) }
+            HoldMenuItem(title: "Copy Link", icon: PeekAction.copyLink.icon) {
+                ClipboardCache.shared.copy(link, fromPrivateTab: previewTab.isIncognito)
+            }
         ], from: CGRect(origin: point, size: .zero).insetBy(dx: 0, dy: -12))
     }
 
@@ -664,7 +666,7 @@ struct LinkPreview: View {
         case .split: promote(onOpenSplit ?? onOpenNewTab)
         case .backgroundTab: promote(onOpenBackground)
         case .copyLink:
-            ClipboardCache.shared.copy(currentURL)
+            ClipboardCache.shared.copy(currentURL, fromPrivateTab: previewTab.isIncognito)
             close(onDismiss)
         case .addToPlay:
             // The peek closes first; the tag picker opens over the page.

@@ -22,7 +22,7 @@ import UniformTypeIdentifiers
 ///   offering Settings when pasting is already allowed.
 /// - `unknown`: nothing learned yet. Reads wait until search opens.
 ///
-/// Whatever a read finds is also remembered in `ClipboardHistory`. Pictures
+/// What a read finds outside Incognito is also remembered in `ClipboardHistory`. Pictures
 /// are only read once pasting is known to be allowed, since reading one can
 /// raise the prompt too and nothing here would learn from it.
 @MainActor
@@ -44,8 +44,8 @@ final class ClipboardCache {
     private(set) var lastTypes: [[String]] = []
     private(set) var lastWasConcealed = false
     /// Incognito is on screen (a private tab, or the search field in private
-    /// mode). The pasteboard doesn't say where a copy came from, so nothing
-    /// new read meanwhile goes into the history.
+    /// mode). The pasteboard doesn't say where a copy came from, so reads
+    /// meanwhile leave the history alone.
     var isPrivate = false
     @ObservationIgnored private var cachedChangeCount = -1
     /// The latest clipboard change that happened while Incognito was showing.
@@ -70,8 +70,7 @@ final class ClipboardCache {
         UserDefaults.standard.object(forKey: ClipboardCache.ownCountKey) as? Int ?? -1
     /// What we last copied, compared by content too because the change count
     /// can move more than once for a single write.
-    @ObservationIgnored private var ownCopiedText =
-        UserDefaults.standard.string(forKey: ClipboardCache.ownTextKey)
+    @ObservationIgnored private var ownCopiedText = ClipboardCache.loadOwnText(from: .standard)
     /// The clipboard as we last read it, also kept across launches.
     @ObservationIgnored private var lastReadChangeCount =
         UserDefaults.standard.object(forKey: ClipboardCache.lastReadCountKey) as? Int ?? -1
@@ -85,7 +84,8 @@ final class ClipboardCache {
     // `allowed`, and later ones `needsPermission` after a slow read at launch.
     private static let accessKey = "clipboardAccess4"
     private static let ownCountKey = "clipboardOwnChangeCount"
-    private static let ownTextKey = "clipboardOwnCopiedText"
+    private static let ownTextKey = "clipboardOwnCopiedText2"
+    private static let legacyOwnTextKey = "clipboardOwnCopiedText"
     private static let privateCountKey = "clipboardPrivateChangeCount"
     private static let lastReadCountKey = "clipboardLastReadChangeCount"
     /// A read slower than this was probably waiting on the Allow Paste prompt.
@@ -111,32 +111,27 @@ final class ClipboardCache {
 
     /// Copies a link and remembers that the clipboard change was ours. A link
     /// copied in the app goes into the history right away, whether or not
-    /// background reads are allowed.
-    func copy(_ url: URL) {
+    /// background reads are allowed. `fromPrivateTab` covers a toolbar or
+    /// preview whose tab is Incognito; it is then kept private like `copy(text:)`.
+    func copy(_ url: URL, fromPrivateTab: Bool) {
         UIPasteboard.general.url = url
-        noteOwnWrite(text: url.absoluteString)
-        if AppSettings.shared.savesClipboardHistory {
-            ClipboardHistory.shared.record(text: url.absoluteString, addsNew: !isPrivate)
-        }
+        noteCopy(url.absoluteString, privately: fromPrivateTab || isPrivate)
     }
 
     /// Copies text the same way: ours, and in the history unless Incognito is
-    /// showing. A private copy is kept out of everything we remember: its text
-    /// isn't saved for ownership checks, and later reads skip adding it.
+    /// showing.
     func copy(text: String) {
         UIPasteboard.general.string = text
-        if isPrivate {
-            noteOwnWrite(text: nil)
-            privateChangeCount = UIPasteboard.general.changeCount
-            // The count may only go up at the end of this run loop pass.
-            DispatchQueue.main.async { [self] in
-                MainActor.assumeIsolated { privateChangeCount = UIPasteboard.general.changeCount }
-            }
-            return
-        }
-        noteOwnWrite(text: text)
-        if AppSettings.shared.savesClipboardHistory {
-            ClipboardHistory.shared.record(text: text, addsNew: !isPrivate)
+        noteCopy(text, privately: isPrivate)
+    }
+
+    /// A private copy is kept out of everything we remember: its text isn't
+    /// saved for ownership checks, the history isn't touched, and later reads
+    /// of the change skip the history too.
+    private func noteCopy(_ text: String, privately: Bool) {
+        noteOwnWrite(text: text, privately: privately)
+        if !privately, AppSettings.shared.savesClipboardHistory {
+            ClipboardHistory.shared.record(text: text)
         }
     }
 
@@ -147,25 +142,42 @@ final class ClipboardCache {
     }
 
     /// `ClipboardHistory` just put one of its own items on the clipboard.
+    /// Its text is already saved in the history, so remembering it reveals nothing new.
     func noteHistoryWrite(text: String?) {
-        noteOwnWrite(text: text)
+        noteOwnWrite(text: text, privately: false)
         historyWriteCount = UIPasteboard.general.changeCount
     }
 
-    private func noteOwnWrite(text: String?) {
-        ownCopiedText = text
-        UserDefaults.standard.set(text, forKey: Self.ownTextKey)
+    /// Builds before this one saved links copied in Incognito under
+    /// `legacyOwnTextKey`. Nothing says which were private, so that value is
+    /// dropped; the saved change count still marks our last copy.
+    static func loadOwnText(from defaults: UserDefaults) -> String? {
+        defaults.removeObject(forKey: legacyOwnTextKey)
+        return defaults.string(forKey: ownTextKey)
+    }
+
+    /// Saves what an own copy put on the clipboard, unless it was private.
+    /// Returns what is now remembered.
+    static func saveOwnText(_ text: String?, privately: Bool, in defaults: UserDefaults) -> String? {
+        let owned = privately ? nil : text
+        defaults.set(owned, forKey: ownTextKey)
+        return owned
+    }
+
+    private func noteOwnWrite(text: String?, privately: Bool) {
+        ownCopiedText = Self.saveOwnText(text, privately: privately, in: .standard)
         // The count may only go up at the end of this run loop pass, so also
         // record it on the next one.
-        recordOwnChange()
+        recordOwnChange(privately: privately)
         DispatchQueue.main.async { [self] in
-            MainActor.assumeIsolated { recordOwnChange() }
+            MainActor.assumeIsolated { recordOwnChange(privately: privately) }
         }
     }
 
-    private func recordOwnChange() {
+    private func recordOwnChange(privately: Bool) {
         ownChangeCount = UIPasteboard.general.changeCount
         UserDefaults.standard.set(ownChangeCount, forKey: Self.ownCountKey)
+        if privately { privateChangeCount = ownChangeCount }
     }
 
     /// Opens this app's page in Settings, where "Paste from Other Apps" lives.
@@ -275,24 +287,27 @@ final class ClipboardCache {
             isEnabled: AppSettings.shared.savesClipboardHistory,
             isConcealed: snapshot.isConcealed
         ) else { return }
-        // While Incognito is showing, only items already in the history move
-        // to the top (copying one back out of the panel); nothing new is kept.
-        let addsNew = Self.addsNew(
-            wasPrivate: wasPrivate, isPrivate: isPrivate,
-            changeCount: snapshot.after, privateChangeCount: privateChangeCount
+        Self.recordRead(
+            text: snapshot.text, image: snapshot.image, wasPrivate: wasPrivate, isPrivate: isPrivate,
+            changeCount: snapshot.after, privateChangeCount: privateChangeCount, in: ClipboardHistory.shared
         )
-        if let image = snapshot.image {
-            ClipboardHistory.shared.record(image: image, addsNew: addsNew)
-        } else if let text = snapshot.text {
-            ClipboardHistory.shared.record(text: text, addsNew: addsNew)
-        }
     }
 
     /// A read that began or ended in Incognito may be a private copy, whichever
-    /// way the privacy state changed meanwhile, so it adds nothing new.
-    /// So does a change that was made while it was showing.
-    static func addsNew(wasPrivate: Bool, isPrivate: Bool, changeCount: Int, privateChangeCount: Int) -> Bool {
-        !wasPrivate && !isPrivate && changeCount != privateChangeCount
+    /// way the privacy state changed meanwhile, and so may a change made while
+    /// it was showing. Such a read leaves the history alone entirely: even an
+    /// item it already holds would move to the top with a new date. Choosing
+    /// an item in the clipboard panel moves it up on its own, not through here.
+    static func recordRead(
+        text: String?, image: ClipboardImage?, wasPrivate: Bool, isPrivate: Bool,
+        changeCount: Int, privateChangeCount: Int, in history: ClipboardHistory
+    ) {
+        guard !wasPrivate, !isPrivate, changeCount != privateChangeCount else { return }
+        if let image {
+            history.record(image: image)
+        } else if let text {
+            history.record(text: text)
+        }
     }
 
     static func shouldRemember(isEnabled: Bool, isConcealed: Bool) -> Bool {

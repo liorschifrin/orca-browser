@@ -140,21 +140,81 @@ struct ClipboardHistoryTests {
     }
 }
 
+@MainActor
 struct ClipboardRecordingRulesTests {
-    @Test func aReadThatTouchedIncognitoAddsNothingNew() {
-        func adds(_ wasPrivate: Bool, _ isPrivate: Bool, count: Int = 5, privateCount: Int = -1) -> Bool {
-            ClipboardCache.addsNew(
-                wasPrivate: wasPrivate, isPrivate: isPrivate,
-                changeCount: count, privateChangeCount: privateCount
+    @Test func onlyNormalCopiesKeepTheirTextAcrossLaunches() throws {
+        let suite = "ClipboardOwnershipTests-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let ownTextKey = "clipboardOwnCopiedText2"
+
+        // Older builds kept even Incognito links here; there's no telling which.
+        defaults.set("https://example.test/maybe-private", forKey: "clipboardOwnCopiedText")
+        #expect(ClipboardCache.loadOwnText(from: defaults) == nil)
+        #expect(defaults.object(forKey: "clipboardOwnCopiedText") == nil)
+
+        let normal = "https://example.test/normal"
+        #expect(ClipboardCache.saveOwnText(normal, privately: false, in: defaults) == normal)
+        #expect(ClipboardCache.loadOwnText(from: defaults) == normal)
+
+        let secret = "https://example.test/private"
+        #expect(ClipboardCache.saveOwnText(secret, privately: true, in: defaults) == nil)
+        #expect(ClipboardCache.loadOwnText(from: defaults) == nil)
+        #expect(defaults.object(forKey: ownTextKey) == nil)
+        #expect(!(defaults.dictionaryRepresentation().values.contains { $0 as? String == secret }))
+    }
+
+    @Test func readsThatTouchedIncognitoLeaveTheHistoryAlone() {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let history = ClipboardHistory(directory: directory)
+        defer {
+            history.waitForWrites()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let url = "https://example.test/page"
+        let image = ClipboardImage(data: Data([1, 2]), type: "public.png")
+        history.record(text: url)
+        history.record(image: image)
+        history.record(text: "newest")
+        let original = history.items
+
+        func read(_ text: String?, image: ClipboardImage? = nil, _ wasPrivate: Bool, _ isPrivate: Bool, count: Int) {
+            ClipboardCache.recordRead(
+                text: text, image: image, wasPrivate: wasPrivate, isPrivate: isPrivate,
+                changeCount: count, privateChangeCount: 7, in: history
             )
         }
-        #expect(adds(false, false))
-        #expect(!adds(true, false))
-        #expect(!adds(false, true))
-        #expect(!adds(true, true))
-        // A copy made in Incognito stays private when it is read later.
-        #expect(!adds(false, false, count: 7, privateCount: 7))
-        #expect(adds(false, false, count: 8, privateCount: 7))
+        // Began in, ended in, or stayed in Incognito, or a change made there
+        // and read later: neither added nor moved up and redated.
+        for (wasPrivate, isPrivate, count) in [(true, false, 8), (false, true, 8), (true, true, 8), (false, false, 7)] {
+            read(url, wasPrivate, isPrivate, count: count)
+            read(nil, image: image, wasPrivate, isPrivate, count: count)
+            read("brand new", wasPrivate, isPrivate, count: count)
+            #expect(history.items == original)
+        }
+
+        // An ordinary read still moves a known item up and adds new ones.
+        read(url, false, false, count: 8)
+        #expect(history.items.first?.text == url)
+        #expect(history.items.count == original.count)
+        read("brand new", false, false, count: 9)
+        #expect(history.items.first?.text == "brand new")
+    }
+
+    @Test func choosingAnItemInThePanelStillMovesItUp() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let history = ClipboardHistory(directory: directory)
+        defer {
+            history.waitForWrites()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        history.record(text: "older")
+        history.record(text: "newest")
+        let older = try #require(history.items.last)
+        #expect(history.copyToPasteboard(older, announces: false))
+        #expect(history.items.map(\.text) == ["older", "newest"])
+        #expect(history.items.first?.id == older.id)
+        #expect(history.items.first!.date > older.date)
     }
 
     @Test func nothingIsKeptForSecretsOrWhenTurnedOff() {
