@@ -126,7 +126,7 @@ final class HistoryStore {
 
     /// Only ordinary web pages are worth remembering. Fragments are dropped
     /// so "page#section" and "page" are the same entry.
-    private static func key(for url: URL) -> (string: String, host: String)? {
+    static func key(for url: URL) -> (string: String, host: String)? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = url.host(), !host.isEmpty,
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
@@ -289,7 +289,10 @@ final class HistoryStore {
         commitTask?.cancel()
         guard !hiddenIDs.isEmpty else { return }
         for id in hiddenIDs {
-            if let entry = context.model(for: id) as? HistoryEntry { context.delete(entry) }
+            if let entry = context.model(for: id) as? HistoryEntry {
+                if let url = entry.url { AudioMemory.shared.forget(page: url) }
+                context.delete(entry)
+            }
         }
         hiddenIDs = []
         try? context.save()
@@ -304,12 +307,14 @@ final class HistoryStore {
         } else {
             try? context.delete(model: HistoryEntry.self)
         }
+        AudioMemory.shared.forget(since: date)
         removeUnusedIcons()
         save()
     }
 
     private func removeUnusedIcons() {
         let hosts = Set(((try? context.fetch(FetchDescriptor<HistoryEntry>())) ?? []).map(\.host))
+        AudioMemory.shared.forgetRates(exceptFor: hosts)
         for icon in (try? context.fetch(FetchDescriptor<HistoryIcon>())) ?? [] where !hosts.contains(icon.host) {
             context.delete(icon)
         }

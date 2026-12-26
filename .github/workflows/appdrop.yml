@@ -1,0 +1,52 @@
+name: AppDrop preview
+
+# Builds Orca Preview and publishes it on appdrop.app, to install on an iPhone
+# without a Mac. Runs for pull requests with the "appdrop" label.
+on:
+  pull_request:
+    types: [labeled, synchronize]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    name: Orca Preview
+    # Never for a fork: this publishes what it builds.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(github.event.pull_request.labels.*.name, 'appdrop') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'appdrop'))
+    runs-on: xcode-27
+    timeout-minutes: 30
+    # One at a time, as they may all update the same link.
+    concurrency:
+      group: appdrop-preview
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          # The branch itself, not its merge with main, so the build matches a commit.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Build and publish
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          APPDROP_UPDATE_LINK: ${{ secrets.APPDROP_UPDATE_LINK }}
+        run: |
+          link="$(scripts/share-appdrop.sh --preview --upload --label "$BRANCH")"
+          {
+            echo "## [Install Orca Preview]($link)"
+            echo
+            echo "Open this on your iPhone: $link"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Install link: $link"
+
+      - name: Show the build log
+        if: failure()
+        run: tail -60 build/appdrop/build.log || true

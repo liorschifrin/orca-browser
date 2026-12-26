@@ -48,6 +48,28 @@ struct SiteVideoReportTests {
         #expect(track.isAudio && track.canScrub && track.isMuted == nil)
     }
 
+    @Test func readsAnAudioPlayersReport() {
+        let track = PlaybackControl.State(siteMessage: [
+            "available": true, "isAudio": true, "ended": true, "source": "https://a.com/b.mp3", "needsPlace": true, "needsRate": false,
+        ])!
+        #expect(track.hasEnded && track.source == "https://a.com/b.mp3" && track.needsPlace && track.needsRate == false)
+        let soundCloud = PlaybackControl.State(siteMessage: ["available": true, "isAudio": true, "source": NSNull()])!
+        #expect(soundCloud.source == nil && !soundCloud.needsPlace && soundCloud.needsRate == nil)
+    }
+
+    @Test func readsAJump() {
+        let jump = PlaybackControl.jump(message: ["embedId": "a", "jumpedFrom": 90.0, "jumpedTo": 12.0])
+        #expect(jump?.from == 90 && jump?.to == 12)
+        #expect(PlaybackControl.jump(message: ["embedId": "a", "jumpedFrom": Double.nan, "jumpedTo": 12.0]) == nil)
+        #expect(PlaybackControl.jump(message: ["embedId": "a", "clock": 12.0]) == nil)
+    }
+
+    /// The track's address comes from the page, so it can't be let out of its quotes.
+    @Test func quotesTheTracksAddress() {
+        let script = PlaybackControl.Command.resumeAt(5, source: "a\"); alert(1); (\"").script
+        #expect(script.contains(#"a\"); alert(1); (\""#))
+    }
+
     @Test func readsTheClock() {
         #expect(PlaybackControl.clock(message: ["clock": 12.5, "duration": 60.0]) == .init(time: 12.5, duration: 60))
         // A live stream, or nothing loaded.

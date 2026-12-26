@@ -139,6 +139,7 @@ struct PlaybackScrubber: View {
                 if let duration = clock.duration, width > 0 {
                     let time = duration * min(max(value.location.x / width, 0), 1)
                     target = time
+                    tab.scrubbed(from: clock.time, to: time)
                     tab.send(.seekTo(time))
                 }
                 letGo()
