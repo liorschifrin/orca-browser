@@ -29,8 +29,9 @@ fi
 export ORCA_BUILD_LOCK_HELD=1
 code=0
 # `state` holds "pid" once the lock was reached, which also tells "never ran" from
-# a command that itself exits 75, and "stop" once this script was told to stop.
+# a command that itself exits 75, and "run" until this script is told to stop.
 state="$(mktemp -d)"
+touch "$state/run"
 trap 'rm -rf "$state"' EXIT
 # The inner shell gives the command a process group of its own. To stop, it ends
 # that whole group and keeps the lock until the last of it is gone, so the next
@@ -56,8 +57,9 @@ lockf -s -k -t "$wait" "$lock" bash -c '
         exit 143
     }
     trap stop TERM
-    echo "$$" > "$state/pid"
-    if [[ -e "$state/stop" ]]; then exit 143; fi
+    # Told to stop just as the lock came free: "run", or the whole folder, is gone.
+    echo "$$" 2>/dev/null > "$state/pid" || exit 143
+    if [[ ! -e "$state/run" ]]; then exit 143; fi
     printf "%s since %s (pid %s)" "$PWD" "$(date +%H:%M)" "$$" > "$lock"
     "$@" </dev/null &
     set +m  # or it reports the finished job
@@ -68,7 +70,7 @@ set +m
 # it would build later with nobody looking.
 stop() {
     trap '' TERM INT HUP
-    touch "$state/stop"
+    rm -f "$state/run"
     if [[ -s "$state/pid" ]]; then kill -TERM "$(cat "$state/pid")" 2>/dev/null || true
     else kill "$child" 2>/dev/null || true; fi
     wait "$child" 2>/dev/null || true
