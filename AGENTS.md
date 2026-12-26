@@ -7,6 +7,25 @@ file it lists, `main` has changed it since your branch started: read it with
 `git show origin/main:<path>` and follow that version, not your copy. Skip
 files `main` deleted.
 
+## Building and testing on this Mac
+
+One build uses every core, and several threads share this Mac. Overlapping
+builds make each other's tests time out, so:
+
+- Run tests with `scripts/run-tests.sh SomeTests OtherTests`, naming the suites
+  your change affects. It waits its turn, reuses this worktree's build and the
+  one shared simulator, and turns the simulator off afterwards. Run it in the
+  background or with a 10-minute timeout.
+- Leave the full suite to CI, which runs it on every PR. Run `--all` here only
+  for changes that reach across the app, and once, not after every edit.
+- Any other `xcodebuild` goes through `scripts/one-build-at-a-time.sh`, with
+  `-derivedDataPath build`. A new build folder compiles everything again.
+- To see more output, read `build/tests.log`. Don't run the tests again for it.
+- If a test fails that your change doesn't touch, run that one test again, not
+  the whole suite.
+- Screenshots and hands-on checks: use a simulator that already exists, and
+  shut it down when you're done if you booted it.
+
 ## Testing a change on the phone
 
 ### Shared build queue
