@@ -76,7 +76,7 @@ if ! xcodebuild build \
     -project OrcaBrowser.xcodeproj -scheme OrcaBrowser -configuration Release \
     -destination 'generic/platform=iOS' -derivedDataPath "$out/DerivedData" \
     -skipPackagePluginValidation -onlyUsePackageVersionsFromResolvedFile \
-    CODE_SIGNING_ALLOWED=NO \
+    CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
     "PRODUCT_BUNDLE_IDENTIFIER=$BUNDLE_ID" "CURRENT_PROJECT_VERSION=$build_number" \
     >"$log" 2>&1; then
     grep -E '(^|[[:space:]])error:' "$log" >&2 || tail -20 "$log" >&2
