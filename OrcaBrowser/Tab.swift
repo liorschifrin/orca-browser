@@ -1005,7 +1005,8 @@ final class Tab: Identifiable {
     }
 
     /// Tells the page whether it's on screen, so YouTube countdowns wait
-    /// while it isn't, and Instagram videos only count while you see them.
+    /// while it isn't, and Instagram videos and X posts only count while you
+    /// see them.
     func setOnScreen(_ onScreen: Bool) {
         let isReturning = onScreen && !isOnScreen
         isOnScreen = onScreen
@@ -1020,11 +1021,18 @@ final class Tab: Identifiable {
         }
         webView?.evaluateJavaScript(YouTubeSpeedBumps.onScreenScript(onScreen), in: nil, in: YouTubeSpeedBumps.world)
         webView?.evaluateJavaScript(YouTubeSpeedBumps.onScreenScript(onScreen), in: nil, in: InstagramLimits.world)
+        webView?.evaluateJavaScript(YouTubeSpeedBumps.onScreenScript(onScreen), in: nil, in: XPostLimit.world)
     }
 
     /// Applies the Instagram settings and reel count to a page that is already open.
     func setInstagram(_ settings: InstagramLimits.PageSettings?) {
         webView?.evaluateJavaScript(InstagramLimits.setScript(settings), in: nil, in: InstagramLimits.world)
+    }
+
+    /// Applies the X post limit and count to a page that is already open,
+    /// `answering` the post it reported, if that's why.
+    func setXPostLimit(_ settings: XPostLimit.PageSettings?, answering id: String? = nil) {
+        webView?.evaluateJavaScript(XPostLimit.setScript(settings, answering: id), in: nil, in: XPostLimit.world)
     }
 
     /// Applies the YouTube countdown settings to a page that is already open.

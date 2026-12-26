@@ -270,6 +270,7 @@ private struct SettingsPanelCard: View {
             case .blocking: BlockingSettingsPage(settings: settings)
             case .youtube: YouTubeSettingsRows(settings: settings, onCountdowns: { model.push(.countdowns) })
             case .instagram: InstagramSettingsPage(settings: settings)
+            case .x: XSettingsPage(settings: settings)
             case .data: DataSettingsPage(settings: settings, model: model)
             }
         case .siteEditor:
