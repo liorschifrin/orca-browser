@@ -16,8 +16,16 @@ import WebKit
 /// scrubber, and buttons for sound and repeat that carry over to the next
 /// video.
 ///
-/// SoundCloud's tracks count too, with a scrubber but none of the buttons that
-/// need a picture.
+/// Audio players in a page count too, once they play with sound, with a
+/// scrubber but none of the buttons that need a picture. Short sounds don't.
+/// So do SoundCloud's tracks, which aren't in its page. Audio carries on when
+/// you switch tabs or leave the app. For a player in the page, the app
+/// remembers your speed on the site and your place in the track
+/// (`AudioMemory`), and the lock screen gets its title, picture and
+/// 10-second skips, unless the page provides its own.
+///
+/// A jump to another place, whether from the app's scrubber, the page or the
+/// lock screen, is reported so the app can offer the way back.
 ///
 /// A video with subtitles, as many of X's have, gets a captions button, and
 /// the choice carries over too. X loads a video's subtitles only once they're
@@ -38,6 +46,13 @@ enum SiteVideoControl {
     /// hands over each one that plays, as an event both script worlds see.
     static var detachedAudioUserScript: WKUserScript {
         WKUserScript(source: detachedAudioSource, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
+    }
+
+    /// In incognito tabs, before the script above: keeps the page's title and
+    /// picture off the lock screen.
+    static var privateUserScript: WKUserScript {
+        WKUserScript(source: "window.__orcaPrivate = true;", injectionTime: .atDocumentStart,
+                     forMainFrameOnly: false, in: world)
     }
 
     private static let detachedAudioEvent = "orca-audio"
@@ -76,17 +91,20 @@ enum SiteVideoControl {
       const addRoots = nodes => {
         for (const node of nodes) if (node instanceof ShadowRoot) roots.add(node);
       };
-      const allVideos = () => {
+      const allMedia = kind => {
         if (isReddit) addRoots([...document.querySelectorAll(REDDIT_PLAYERS)].map(player => player.shadowRoot));
         const found = [];
         for (const root of roots) {
           if (root !== document && !root.host.isConnected) roots.delete(root);
-          else found.push(...root.querySelectorAll('video'));
+          else found.push(...root.querySelectorAll(kind));
         }
         return found;
       };
-      // SoundCloud's tracks. They're in no page, so always in view.
+      const allVideos = () => allMedia('video');
+      // Audio you're listening to. It counts wherever the page is scrolled to.
       const tracks = new Set();
+      // The ones that are players in the page, unlike SoundCloud's.
+      const inPage = new WeakSet();
       const isTrack = video => tracks.has(video);
       const isInView = video => isTrack(video) || inView.has(video);
 
@@ -142,6 +160,88 @@ enum SiteVideoControl {
         if (!on) for (const track of tracks) if (track.mode === 'showing') track.mode = 'disabled';
       };
       const hasSound = video => !video.muted && video.volume > 0 && canSound(video);
+      // Shorter than this is a chime or a spoken word, not something to control.
+      const SHORTEST_TRACK = 10;
+      const considerAudio = audio => {
+        // The length isn't known (NaN) until it has loaded; a live stream's is Infinity.
+        if (tracks.has(audio) || audio.paused || audio.muted || !audio.volume || !(audio.duration >= SHORTEST_TRACK)) return;
+        inPage.add(audio);
+        tracks.add(audio);
+        pauseOthers(audio);
+      };
+      // Two of the browser's own players would talk over each other. Players a
+      // page draws itself are left alone: some fade from one track to the next.
+      const pauseOthers = audio => {
+        if (!inPage.has(audio) || !audio.controls) return;
+        for (const other of tracks) if (other !== audio && inPage.has(other) && other.controls && !other.paused) other.pause();
+      };
+
+      // Where each video was before a jump, to offer the way back.
+      const lastTime = new WeakMap();
+      const ownJump = new WeakMap();
+      const jumps = new WeakMap();
+      const jumpTo = (video, seconds) => {
+        const end = isFinite(video.duration) ? video.duration : Infinity;
+        const time = Math.max(0, Math.min(end, seconds));
+        ownJump.set(video, time);
+        video.currentTime = time;
+      };
+      const jumped = video => {
+        const to = video.currentTime;
+        const own = ownJump.get(video);
+        ownJump.delete(video);
+        // The app's own skips aren't accidents.
+        if (own !== undefined && Math.abs(own - to) < 0.5) { lastTime.set(video, to); return; }
+        // Nor is starting over from the end.
+        if (to < 0.5 && lastTime.get(video) > video.duration - 1.5) { jumps.delete(video); return; }
+        const now = performance.now();
+        const last = jumps.get(video);
+        // Dragging jumps many times; the way back is to before the first.
+        const from = last && now - last.time < 2000 ? last.from : lastTime.get(video);
+        // There's nothing to lose at the very start.
+        if (from === undefined || from < 1) return;
+        jumps.set(video, { from, time: now });
+        if (video === current) post({ embedId, jumpedFrom: from, jumpedTo: to });
+      };
+
+      // The tracks that are past their start, or were put in their old place.
+      const placed = new WeakMap();
+      const isPlaced = audio => placed.get(audio) === audio.currentSrc;
+
+      // Title, picture and skips for the lock screen, unless the page has its own.
+      let lockScreen = null;
+      const describe = audio => {
+        const session = navigator.mediaSession;
+        if (!session || !window.MediaMetadata || window.__orcaPrivate) return;
+        if (session.metadata && session.metadata !== lockScreen?.metadata) return;
+        if (!audio || !inPage.has(audio)) {
+          if (!lockScreen) return;
+          lockScreen = null;
+          session.metadata = null;
+          for (const action of ['play', 'pause', 'seekbackward', 'seekforward', 'seekto']) session.setActionHandler(action, null);
+          return;
+        }
+        const title = document.title || host;
+        if (lockScreen?.title === title && session.metadata) return;
+        const picture = document.querySelector('meta[property="og:image"]')?.content
+          || document.querySelector('link[rel="apple-touch-icon"]')?.href;
+        const describing = { title, artist: host.replace(/^www\\./, '') };
+        try { if (picture) describing.artwork = [{ src: new URL(picture, document.baseURI).href }]; } catch (e) {}
+        const isNew = !lockScreen;
+        session.metadata = new MediaMetadata(describing);
+        lockScreen = { title, metadata: session.metadata };
+        if (!isNew) return;
+        const on = (action, run) => {
+          try { session.setActionHandler(action, details => withVideo(video => run(video, details))); } catch (e) {}
+        };
+        on('play', video => video.play());
+        on('pause', video => video.pause());
+        on('seekbackward', (video, details) => jumpTo(video, video.currentTime - (details.seekOffset || 10)));
+        on('seekforward', (video, details) => jumpTo(video, video.currentTime + (details.seekOffset || 10)));
+        // Not the app's own jump: a slip on the lock screen gets a way back.
+        on('seekto', (video, details) => { video.currentTime = details.seekTo; });
+      };
+
       const started = video => { startedAt.set(video, ++starts); };
       const watch = video => {
         if (watched.has(video)) return;
@@ -150,6 +250,7 @@ enum SiteVideoControl {
         if (!video.paused) started(video);
         video.addEventListener('play', () => {
           started(video);
+          pauseOthers(video);
           if (performance.now() - (endedAt.get(video) ?? -Infinity) < 1000 && sinceTap() > 1000) {
             replayed.add(video);
             if (loops === false) { video.pause(); return; }
@@ -166,6 +267,12 @@ enum SiteVideoControl {
           if (video === current && sinceTap() < 1000 && wantsSound !== null) wantsSound = !video.muted;
           report();
         });
+        if (!video.seeking) lastTime.set(video, video.currentTime);
+        video.addEventListener('timeupdate', () => { if (!video.seeking) lastTime.set(video, video.currentTime); });
+        video.addEventListener('seeking', () => jumped(video));
+        video.addEventListener('seeked', () => lastTime.set(video, video.currentTime));
+        // Something else is loading: its places are its own.
+        video.addEventListener('emptied', () => { lastTime.delete(video); jumps.delete(video); });
         for (const type of ['pause', 'ratechange']) video.addEventListener(type, report);
         // A player adds its subtitles once the video starts.
         video.textTracks?.addEventListener('addtrack', report);
@@ -190,6 +297,9 @@ enum SiteVideoControl {
       };
 
       const findCurrent = () => {
+        for (const audio of allMedia('audio')) considerAudio(audio);
+        // The page took the player away.
+        for (const track of tracks) if (inPage.has(track) && !track.isConnected && track.paused) tracks.delete(track);
         const candidates = [];
         for (const video of [...tracks, ...allVideos()]) {
           watch(video);
@@ -234,7 +344,13 @@ enum SiteVideoControl {
         if (video) {
           Object.assign(state, { paused: video.paused, rate: video.playbackRate, onScreen: isInView(video),
                                  hasCaptions: captionTracks(video).length > 0, captionsOn: captionsShowing(video) });
-          if (isTrack(video)) Object.assign(state, { scrubs: true, isAudio: true });
+          if (isTrack(video)) Object.assign(state, { scrubs: true, isAudio: true, hasCaptions: false, ended: video.ended });
+          if (inPage.has(video)) {
+            if (video.currentTime >= 3) placed.set(video, video.currentSrc);
+            // Made up anew at each load, a blob's address says nothing.
+            const source = /^https?:/.test(video.currentSrc) ? video.currentSrc.split(/[?#]/)[0].slice(0, 1000) : null;
+            Object.assign(state, { source, needsPlace: !!source && !isPlaced(video), needsRate: chosenRate === null });
+          }
           if (isFeedSite) {
             const given = soundGiven.get(video) || { count: 0, time: -Infinity };
             // Counted where the app gives it, as it skips tabs that aren't on screen.
@@ -244,6 +360,7 @@ enum SiteVideoControl {
                                    loops: loops ?? (video.loop || replayed.has(video)) });
           }
         }
+        describe(video);
         const text = JSON.stringify(state);
         if (text !== lastReport) { lastReport = text; post(state); }
         // The app forgets the clock of a player with no video, so the next one
@@ -278,10 +395,18 @@ enum SiteVideoControl {
         report();
       };
       window.__orcaPlayback = {
-        seek: seconds => withVideo(video => {
-          const end = isFinite(video.duration) ? video.duration : Infinity;
-          video.currentTime = Math.max(0, Math.min(end, video.currentTime + seconds));
+        seek: seconds => withVideo(video => jumpTo(video, video.currentTime + seconds)),
+        // Undoes a jump, so it isn't one to offer the way back from.
+        returnTo: seconds => withVideo(video => { jumps.delete(video); jumpTo(video, seconds); }),
+        // Back to where you were the last time, unless you've already moved on.
+        resumeAt: (seconds, source) => withVideo(video => {
+          if (isPlaced(video) || video.currentTime >= 3 || !video.currentSrc.startsWith(source)) return;
+          placed.set(video, video.currentSrc);
+          if (video.duration - seconds < 5) return;
+          jumpTo(video, seconds);
+          post({ embedId, jumpedFrom: 0, jumpedTo: seconds });
         }),
+        play: () => withVideo(video => video.play()),
         seekTo: seconds => withVideo(video => { video.currentTime = Math.max(0, seconds); }),
         togglePlay: () => withVideo(video => { if (video.paused) video.play(); else video.pause(); }),
         setRate: rate => withVideo(video => { chosenRate = rate; apply(video); }),
@@ -327,13 +452,16 @@ enum SiteVideoControl {
         report();
       };
       document.addEventListener('visibilitychange', () => { if (timer !== null && !document.hidden) report(); });
-      const onMedia = event => { if (event.target instanceof HTMLVideoElement) start(); };
+      const onMedia = event => {
+        if (event.target instanceof HTMLAudioElement) considerAudio(event.target);
+        if (event.target instanceof HTMLVideoElement || tracks.has(event.target)) start();
+      };
       for (const type of ['play', 'playing', 'volumechange']) window.addEventListener(type, onMedia, true);
       window.addEventListener('\(detachedAudioEvent)', event => {
         const audio = event.relatedTarget;
         if (!(audio instanceof HTMLAudioElement)) return;
         // It may use a new one for each track.
-        for (const track of tracks) if (track !== audio && track.paused) tracks.delete(track);
+        for (const track of tracks) if (track !== audio && track.paused && !inPage.has(track)) tracks.delete(track);
         tracks.add(audio);
         start();
       });
@@ -357,7 +485,7 @@ enum SiteVideoControl {
               addRoots([next]);
               root = next;
             }
-            if (allVideos().length) start();
+            if (allVideos().length || allMedia('audio').length) start();
           }, delay);
         }
       }, true);

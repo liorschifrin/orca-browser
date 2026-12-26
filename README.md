@@ -28,6 +28,8 @@ A fast, gesture-driven web browser for iPhone, built with SwiftUI and WebKit. In
 - **X** – links and buttons never jump to the X app, and the app pop-up is dismissed (Keep X in Orca in Settings). Public posts and the replies X makes available can be read without signing in; X may limit the remaining replies. The home page ends after 50 posts a day (across For You, Following and lists, starting over at 6 AM); the number is in Settings, under X.
 - **X and Reddit** – the playback controls below, plus a scrubber, sound and repeat. In their feeds they appear as soon as a video starts by itself, and follow whichever one is playing.
 - **SoundCloud** – play/pause, back/forward 10 seconds, speed and a scrubber above the bottom bar while you listen.
+- **Pages with an audio player** – play/pause, back/forward 10 seconds, speed and a scrubber above the bottom bar once it plays with sound. Orca remembers your speed on each site and your place in tracks over a minute long, except in incognito tabs. Audio keeps playing when you switch tabs or leave the app, and the lock screen controls stay after you pause.
+- **Way back after a jump** – jump to another place in a video or track and a button offers the way back for 10 seconds, wherever you did it: Orca's scrubber, the page's own player or the lock screen. (On YouTube, only Orca's scrubber.)
 - **Other sites with video** – play/pause, back/forward 10 seconds, speed, picture in picture and fullscreen above the bottom bar, once a video plays with sound or you tap it. A captions button appears when the video has subtitles (many of X's do). Switching tabs or leaving the app pauses the video, unless it's in picture in picture.
 
 
@@ -45,6 +47,12 @@ Note: the ad-blocking rules use AdGuard's SafariConverterLib, which is GPL-3.0 l
 ## Sharing a build
 
 `scripts/share-appdrop.sh` packages the current checkout as an unsigned Release `.ipa`. Add `--upload` to publish it on [AppDrop](https://docs.appdrop.app), which gives you a link other people can install from with their own Apple Account (iOS 27 required). Later uploads update the newest link made from the same Mac.
+
+### Without a Mac
+
+The `AppDrop preview` GitHub Actions workflow does this for a pull request: add the `appdrop` label, and every push to it builds **Orca Preview** and uploads it. The link is in the run's summary. It's an app of its own, so it sits beside the regular Orca and the test slots. The label only works on branches in this repo, not on forks. Once the workflow is on `main` it can also be started from the Actions tab.
+
+Anyone with the link can install the app, and runs are public. Without the setup below, each build makes a new link. To keep one link that updates, get a link's private update link (`.../manage#...`) from AppDrop and save it as the repository secret `APPDROP_UPDATE_LINK`. It must be a link to an Orca Preview build.
 
 ## Tests and CI
 

@@ -62,5 +62,9 @@ Rules:
   (squash subjects), so write titles for the user to read on the phone. For an
   abandoned branch, just `--release`.
 
+To try a branch without the Mac, add the `appdrop` label to its PR, only when
+the user asks: it publishes **Orca Preview** on AppDrop, where anyone with the
+link can install it (see the README). It uses no slot.
+
 Slot names, bundle IDs and the stamp are build settings; nothing for them is
 committed. Don't hard-code any of it.

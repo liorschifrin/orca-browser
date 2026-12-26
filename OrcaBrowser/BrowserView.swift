@@ -293,6 +293,7 @@ struct BrowserView: View {
             startSlideIfVisible()
             InteractionBudget.shared.isForeground = scenePhase == .active
             if scenePhase == .active {
+                PausedAudio.shared.appReturned()
                 Task {
                     try? await InteractionBudget.shared.waitForIdle()
                     guard !Task.isCancelled else { return }
@@ -315,7 +316,11 @@ struct BrowserView: View {
                 for tab in store.visibleTabs { tab.pauseSiteVideos() }
                 // The incognito window never survives leaving the app: coming
                 // back shows the last normal tab, as if it had never existed.
-                if scenePhase == .background { lockIncognito() }
+                if scenePhase == .background {
+                    lockIncognito()
+                    PausedAudio.shared.appLeft()
+                }
+                AudioMemory.shared.write()
                 store.save()
                 HistoryStore.flushIfNeeded()
                 ClipboardHistory.shared.save()
@@ -809,6 +814,16 @@ struct BrowserView: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.bottom, barHeight + playbackBarHeight)
             .animation(.easeOut(duration: 0.25), value: sponsorSecondsLeft != nil)
+
+            ZStack {
+                if let tab = barTab, let wayBack = tab.wayBack {
+                    WayBackButton(time: wayBack.time) { tab.undoJump() }
+                        .transition(.opacity)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, barHeight + playbackBarHeight)
+            .animation(.easeOut(duration: 0.25), value: barTab?.wayBack != nil)
 
             if let tab = barTab {
                 PlaybackBar(tab: tab)

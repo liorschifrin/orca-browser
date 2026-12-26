@@ -88,6 +88,15 @@ enum PlaybackControl {
         /// The next video started muted after you turned sound on. The page
         /// can't turn it on by itself: that takes a call from the app.
         var needsSound = false
+        /// The track ran to its end, rather than being paused.
+        var hasEnded = false
+        /// The address of an audio player's track, where it has a lasting one.
+        var source: String?
+        /// It's at its start, so your place from last time can be put back.
+        var needsPlace = false
+        /// No speed has been picked yet on this page. Nil where the app
+        /// doesn't remember one for the site.
+        var needsRate: Bool?
 
         init() {}
 
@@ -127,13 +136,22 @@ enum PlaybackControl {
             isMuted = body["muted"] as? Bool
             isLooping = body["loops"] as? Bool
             needsSound = body["needsSound"] as? Bool ?? false
+            hasEnded = body["ended"] as? Bool ?? false
+            source = body["source"] as? String
+            needsPlace = body["needsPlace"] as? Bool ?? false
+            needsRate = body["needsRate"] as? Bool
         }
     }
 
     enum Command {
         case seek(seconds: Double)
         case seekTo(Double)
+        /// Undoes a jump.
+        case returnTo(Double)
+        /// Your place from last time, in the track at this address.
+        case resumeAt(Double, source: String)
         case togglePlay
+        case play
         case setRate(Double)
         case setMuted(Bool)
         case setLooping(Bool)
@@ -147,6 +165,10 @@ enum PlaybackControl {
             switch self {
             case .seek(let seconds): "window.__orcaPlayback?.seek(\(seconds))"
             case .seekTo(let seconds): "window.__orcaPlayback?.seekTo(\(seconds))"
+            // YouTube's script has only the plain one.
+            case .returnTo(let seconds): "(window.__orcaPlayback?.returnTo ?? window.__orcaPlayback?.seekTo)?.(\(seconds))"
+            case .resumeAt(let seconds, let source): "window.__orcaPlayback?.resumeAt(\(seconds), \(Self.quoted(source)))"
+            case .play: "window.__orcaPlayback?.play()"
             case .togglePlay: "window.__orcaPlayback?.togglePlay()"
             case .setRate(let rate): "window.__orcaPlayback?.setRate(\(rate))"
             case .setMuted(let muted): "window.__orcaPlayback?.setMuted(\(muted))"
@@ -158,6 +180,18 @@ enum PlaybackControl {
             case .skipSponsor: "window.__orcaPlayback?.skipSponsor()"
             }
         }
+
+        /// Text from a page, as a JavaScript string.
+        private static func quoted(_ text: String) -> String {
+            (try? JSONEncoder().encode(text)).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
+        }
+    }
+
+    /// The page's report of a jump to another place in the video.
+    static func jump(message body: Any) -> (from: Double, to: Double)? {
+        guard let body = body as? [String: Any], let from = body["jumpedFrom"] as? Double, let to = body["jumpedTo"] as? Double,
+              from.isFinite, to.isFinite, (0..<1_000_000).contains(from), (0..<1_000_000).contains(to) else { return nil }
+        return (from, to)
     }
 
     /// The page's report of where the video is, sent apart from its state.

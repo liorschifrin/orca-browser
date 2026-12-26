@@ -698,6 +698,7 @@ final class Tab: Identifiable {
     }
 
     private func detachWebView() {
+        PausedAudio.shared.ended(self)
         pageCrashed = false
         crashedRepeatedly = false
         hasCommittedPage = false
@@ -775,8 +776,58 @@ final class Tab: Identifiable {
         let embed = currentEmbed
         let state = pagePlayback.isAvailable ? pagePlayback : embed?.state ?? PlaybackControl.State()
         if state != playback { playback = state }
+        if let wayBack, wayBack.player != currentPlayerID { self.wayBack = nil }
         let reading = clocks[embed?.id ?? ""] ?? PlaybackClock.Reading()
         if reading != clock.reading { clock.reading = reading }
+    }
+
+    /// Which video the bar controls: an embedded player's ID, or YouTube's
+    /// video ID on a watch page.
+    private var currentPlayerID: String? {
+        pagePlayback.isAvailable ? pagePlayback.videoID : embeds.current?.id
+    }
+
+    // MARK: - Jumps
+
+    struct WayBack: Equatable {
+        let time: Double
+        fileprivate let player: String?
+    }
+    /// Where the video was before you jumped, offered for a few seconds in
+    /// case it was a slip.
+    private(set) var wayBack: WayBack?
+    @ObservationIgnored private var wayBackTask: Task<Void, Never>?
+
+    /// You jumped to another place: on the bar, in the page or on the lock
+    /// screen. `embedID` is nil for YouTube's own page.
+    func jumped(from: Double, to: Double, embedID: String?) {
+        guard embedID == nil || embedID == currentEmbed?.id else { return }
+        wayBackTask?.cancel()
+        // Barely moved, or back where it was already.
+        guard abs(to - from) >= 5 else { return wayBack = nil }
+        wayBack = WayBack(time: from, player: currentPlayerID)
+        let jumpedAt = Date.now
+        wayBackTask = Task { [weak self] in
+            // After a slip on the lock screen, it waits for you to open the app.
+            while UIApplication.shared.applicationState != .active {
+                try? await Task.sleep(for: .milliseconds(500))
+                if Task.isCancelled { return }
+            }
+            if Date.now.timeIntervalSince(jumpedAt) < 600 { try? await Task.sleep(for: .seconds(10)) }
+            if !Task.isCancelled { self?.wayBack = nil }
+        }
+    }
+
+    /// The scrubber was dragged. Other sites' pages report it themselves.
+    func scrubbed(from: Double, to: Double) {
+        if !playback.isSite { jumped(from: from, to: to, embedID: currentEmbed?.id) }
+    }
+
+    func undoJump() {
+        guard let wayBack else { return }
+        wayBackTask?.cancel()
+        self.wayBack = nil
+        send(.returnTo(wayBack.time))
     }
 
     /// Everywhere a video can be: the page itself and the players inside it.
@@ -792,6 +843,7 @@ final class Tab: Identifiable {
 
     /// A player inside the page reported its video.
     func embedReported(_ state: PlaybackControl.State, from embed: PlaybackControl.Embed, frame: PlayerFrame) {
+        let wasPlaying = embeds.players.first { $0.id == embed.id }?.state.isPaused == false
         embeds.report(state, from: embed, frame: frame)
         if !state.isAvailable { clocks[embed.id] = nil }
         updatePlayback()
@@ -800,13 +852,40 @@ final class Tab: Identifiable {
                 PlaybackControl.Command.setMuted(false).script, arguments: [:], in: frame.info, in: frame.world
             ) { _ in }
         }
+        if state.isAudio || !state.isAvailable { audioReported(state, wasPlaying: wasPlaying, frame: frame) }
+    }
+
+    /// Puts back what's remembered about a page's audio, and looks after the
+    /// lock screen's controls. Incognito tabs get neither.
+    private func audioReported(_ state: PlaybackControl.State, wasPlaying: Bool, frame: PlayerFrame) {
+        guard !isIncognito else { return }
+        if !playback.isAudio || !playback.isPaused {
+            PausedAudio.shared.ended(self)
+        } else if wasPlaying, state.isAvailable, state.isPaused, !state.hasEnded {
+            AudioMemory.shared.write()
+            PausedAudio.shared.paused(self)
+        }
+        guard state.isAvailable, let url else { return }
+        var commands: [PlaybackControl.Command] = []
+        if state.needsRate == true, let rate = AudioMemory.shared.rate(for: url) { commands.append(.setRate(rate)) }
+        if state.needsPlace, let source = state.source, let time = AudioMemory.shared.place(on: url, source: source) {
+            commands.append(.resumeAt(time, source: source))
+        }
+        for command in commands {
+            webView?.callAsyncJavaScript(command.script, arguments: [:], in: frame.info, in: frame.world) { _ in }
+        }
     }
 
     /// A player (nil for the page's own video) reported where it is.
     func clockReported(_ reading: PlaybackClock.Reading, from embedID: String?) {
         clocks[embedID ?? ""] = reading
+        if !isIncognito, let embedID, let url,
+           let source = embeds.players.first(where: { $0.id == embedID })?.state.source {
+            AudioMemory.shared.record(reading, on: url, source: source)
+        }
         guard (currentEmbed?.id ?? "") == (embedID ?? ""), reading != clock.reading else { return }
         clock.reading = reading
+        if playback.isAudio, playback.isPaused { PausedAudio.shared.moved(self) }
     }
 
     /// The chapters list is open (the top bar's chapters button was tapped).
@@ -865,6 +944,9 @@ final class Tab: Identifiable {
     }
 
     func send(_ command: PlaybackControl.Command) {
+        if case .setRate(let rate) = command, playback.needsRate != nil, !isIncognito, let url {
+            AudioMemory.shared.setRate(rate, for: url)
+        }
         let embed = currentEmbed
         webView?.callAsyncJavaScript(
             "return " + command.script, arguments: [:], in: embed?.frame.info, in: embed?.frame.world ?? .page

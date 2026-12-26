@@ -45,6 +45,7 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
         ))
         configuration.userContentController.addUserScript(BackgroundPlayback.userScript)
         configuration.userContentController.addUserScript(PlaybackControl.userScript)
+        if tab.isIncognito { configuration.userContentController.addUserScript(SiteVideoControl.privateUserScript) }
         configuration.userContentController.addUserScript(SiteVideoControl.userScript)
         configuration.userContentController.addUserScript(SiteVideoControl.detachedAudioUserScript)
         configuration.userContentController.addUserScript(VideoFullscreen.userScript)
@@ -160,6 +161,8 @@ final class TabWebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKSc
               embed != nil || message.frameInfo.isMainFrame else { return }
         if let reading = PlaybackControl.clock(message: message.body) {
             tab?.clockReported(reading, from: embed?.id)
+        } else if isSite, let embed, let jump = PlaybackControl.jump(message: message.body) {
+            tab?.jumped(from: jump.from, to: jump.to, embedID: embed.id)
         } else if let embed {
             guard let state = isSite ? PlaybackControl.State(siteMessage: message.body)
                 : PlaybackControl.State(message: message.body) else { return }
