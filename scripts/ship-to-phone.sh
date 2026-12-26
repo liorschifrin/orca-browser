@@ -454,6 +454,8 @@ else
     trap - EXIT
 fi
 
+# The index store is what Xcode's editor searches. Nothing reads it from here,
+# and writing it costs about a sixth of a full build.
 derived="$root/build"
 log="$derived/ship-to-phone.log"
 mkdir -p "$derived"
@@ -466,6 +468,7 @@ if ! "$caller_root/scripts/one-build-at-a-time.sh" xcodebuild \
         -derivedDataPath "$derived" \
         -skipPackagePluginValidation \
         -allowProvisioningUpdates \
+        COMPILER_INDEX_STORE_ENABLE=NO \
         ${settings[@]+"${settings[@]}"} \
         build >"$log" 2>&1; then
     grep -E "error:|BUILD FAILED" "$log" | head -20 >&2 || true
