@@ -50,6 +50,7 @@ jobs:
             -skipPackagePluginValidation \
             -onlyUsePackageVersionsFromResolvedFile \
             CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             2>&1 | tee build/tests.log
 
       - name: Upload failure diagnostics
