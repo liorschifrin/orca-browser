@@ -64,6 +64,9 @@ final class ClipboardHistory {
     private(set) var items: [ClipboardItem]
     /// Feedback for an explicit copy or a failed insertion.
     private(set) var notice: ClipboardNotice?
+    /// Goes up whenever the history is cleared, so a clipboard read that
+    /// began before can't put what it found back in.
+    @ObservationIgnored private(set) var generation = 0
 
     @ObservationIgnored private let directory: URL
     @ObservationIgnored private let maxItems: Int
@@ -239,6 +242,7 @@ final class ClipboardHistory {
         removeFiles(for: items)
         items = []
         notice = nil
+        generation += 1
         scheduleSave()
     }
 

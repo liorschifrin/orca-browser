@@ -100,8 +100,15 @@ final class AppSettings {
     /// Remembers everything copied in the app and whatever is on the
     /// clipboard when it opens. On by default.
     var savesClipboardHistory: Bool {
-        didSet { defaults.set(savesClipboardHistory, forKey: Self.savesClipboardHistoryKey) }
+        didSet {
+            defaults.set(savesClipboardHistory, forKey: Self.savesClipboardHistoryKey)
+            clipboardHistoryGeneration += 1
+        }
     }
+
+    /// Goes up whenever saving clipboard history is switched, so a clipboard
+    /// read that began before can't save into the history afterwards.
+    @ObservationIgnored private(set) var clipboardHistoryGeneration = 0
 
     var autoArchiveTabs: Bool {
         didSet { defaults.set(autoArchiveTabs, forKey: Self.autoArchiveTabsKey) }
