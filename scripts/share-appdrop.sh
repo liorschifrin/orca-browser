@@ -72,11 +72,11 @@ rm -rf "$ipa" "$out/Payload" "$app"
 # AppDrop refuses an update that reuses a build number, so use the time.
 build_number="$(date +%s)"
 echo "Building $label @ $commit (Release, build $build_number)..." >&2
-if ! xcodebuild build \
+if ! scripts/one-build-at-a-time.sh xcodebuild build \
     -project OrcaBrowser.xcodeproj -scheme OrcaBrowser -configuration Release \
     -destination 'generic/platform=iOS' -derivedDataPath "$out/DerivedData" \
     -skipPackagePluginValidation -onlyUsePackageVersionsFromResolvedFile \
-    CODE_SIGNING_ALLOWED=NO \
+    CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
     "PRODUCT_BUNDLE_IDENTIFIER=$BUNDLE_ID" "CURRENT_PROJECT_VERSION=$build_number" \
     >"$log" 2>&1; then
     grep -E '(^|[[:space:]])error:' "$log" >&2 || tail -20 "$log" >&2

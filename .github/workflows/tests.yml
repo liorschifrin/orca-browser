@@ -34,7 +34,7 @@ jobs:
       - name: Check phone build queue
         run: |
           python3 -B -m unittest discover -s scripts/tests -v
-          bash -n scripts/ship-to-phone.sh
+          for script in scripts/*.sh; do bash -n "$script"; done
 
       - name: Run tests
         run: |
@@ -50,6 +50,7 @@ jobs:
             -skipPackagePluginValidation \
             -onlyUsePackageVersionsFromResolvedFile \
             CODE_SIGNING_ALLOWED=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
             2>&1 | tee build/tests.log
 
       - name: Upload failure diagnostics
