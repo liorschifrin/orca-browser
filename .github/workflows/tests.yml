@@ -14,8 +14,59 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Decides on a small Linux machine whether the Mac needs to run at all.
+  check:
+    name: What needs testing
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      needed: ${{ steps.decide.outputs.needed }}
+    steps:
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          # Anything unexpected, a failed request included, means: run the tests.
+          skip() {
+            echo "$1 Skipping the tests." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          tree() { gh api "repos/$REPO/git/commits/$1" --jq .tree.sha; }
+
+          if [[ "$EVENT" == pull_request ]]; then
+            files="$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)' || true)"
+            if [[ -n "$files" ]] && ! grep -qvE '\.md$|^docs/|^\.claude/|^LICENSE$' <<<"$files"; then
+              skip "Only documentation changed."
+            fi
+          elif [[ "$EVENT" == push ]]; then
+            # A squash merge of an up-to-date branch puts exactly the files on
+            # main that the pull request's own run just tested.
+            head="$(gh api "repos/$REPO/commits/$SHA/pulls" --jq '[.[] | select(.merged_at != null)][0].head.sha // empty' || true)"
+            if [[ -n "$head" ]]; then
+              tested="$(gh api "repos/$REPO/commits/$head/check-runs" --jq '[.check_runs[] | select(.name == "iOS tests" and .app.slug == "github-actions")] | sort_by(.started_at) | last | .conclusion // empty' || true)"
+              ours="$(tree "$SHA" || true)"
+              theirs="$(tree "$head" || true)"
+              if [[ "$tested" == success && -n "$ours" && "$ours" == "$theirs" ]]; then
+                skip "These exact files passed in the pull request ($head)."
+              fi
+            fi
+          fi
+          echo "needed=true" >> "$GITHUB_OUTPUT"
+
   tests:
     name: iOS tests
+    needs: check
+    # Also runs if the check itself broke.
+    if: ${{ !cancelled() && needs.check.outputs.needed != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 30
     env:
