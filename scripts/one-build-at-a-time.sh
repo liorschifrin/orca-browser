@@ -35,6 +35,9 @@ trap 'rm -rf "$state"' EXIT
 # The inner shell gives the command a process group of its own. To stop, it ends
 # that whole group and keeps the lock until the last of it is gone, so the next
 # build never starts beside the remains of this one.
+# lockf gets its own group too: closing the terminal or Ctrl-C signals this script's
+# whole group, and would otherwise end lockf, and with it the lock, too early.
+set -m
 lockf -s -k -t "$wait" "$lock" bash -c '
     lock="$1" state="$2"
     shift 2
@@ -58,8 +61,9 @@ lockf -s -k -t "$wait" "$lock" bash -c '
     printf "%s since %s (pid %s)" "$PWD" "$(date +%H:%M)" "$$" > "$lock"
     "$@" </dev/null &
     set +m  # or it reports the finished job
-    wait "$!"' _ "$lock" "$state" "$@" &
+    wait "$!"' _ "$lock" "$state" "$@" </dev/null &
 child=$!
+set +m
 # Stopping this script stops the build, or stops waiting for a turn. Otherwise
 # it would build later with nobody looking.
 stop() {
