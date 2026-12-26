@@ -57,6 +57,7 @@ lockf -s -k -t "$wait" "$lock" bash -c '
     if [[ -e "$state/stop" ]]; then exit 143; fi
     printf "%s since %s (pid %s)" "$PWD" "$(date +%H:%M)" "$$" > "$lock"
     "$@" </dev/null &
+    set +m  # or it reports the finished job
     wait "$!"' _ "$lock" "$state" "$@" &
 child=$!
 # Stopping this script stops the build, or stops waiting for a turn. Otherwise
