@@ -20,53 +20,49 @@ struct DictationWebTests {
         // Right after loading starts, the page is still the blank one: wait until
         // the text box exists, focus it, and wait for the page to say it has focus.
         _ = web.becomeFirstResponder()
-        var hasFocus = false
-        for _ in 0..<80 {
+        func focusBox() async throws -> Bool {
             let active = try? await web.evaluateJavaScript(
                 "(function() { var box = document.getElementById('t'); if (box) { box.focus(); } return document.activeElement ? document.activeElement.id : ''; })()"
             ) as? String
-            if active == "t" { hasFocus = true; break }
-            try await Task.sleep(for: .milliseconds(100))
+            return active == "t"
         }
-        try #require(hasFocus)
-        var found: UIResponder?
-        for _ in 0..<40 {
-            found = Dictation.currentFirstResponder()
-            if let found, !(found is WKWebView) { break }
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        let responder = try #require(found)
+        try #require(try await eventually { try await focusBox() })
+        try #require(try await eventually {
+            guard let found = Dictation.currentFirstResponder() else { return false }
+            return !(found is WKWebView)
+        })
+        let responder = try #require(Dictation.currentFirstResponder())
         #expect(!(responder is WKWebView))
         #expect(Dictation.accepts(responder))
-        // WebKit ignores typed text until the page has said which element has
-        // focus, which takes a moment: far less than the time a person needs to
-        // tap a box and start talking.
-        try await Task.sleep(for: .seconds(2))
 
         let suite = "dictation-web-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let dictation = Dictation(settings: AppSettings(defaults: defaults))
 
-        // WebKit applies typed text in the web content process, so wait for it.
-        func boxText(becoming expected: String) async throws -> String? {
-            var value: String?
-            for _ in 0..<40 {
-                value = try await web.evaluateJavaScript("document.getElementById('t').value") as? String
-                if value == expected { break }
-                try await Task.sleep(for: .milliseconds(100))
-            }
-            return value
+        func boxText() async throws -> String? {
+            try await web.evaluateJavaScript("document.getElementById('t').value") as? String
         }
-        dictation.keep("hello")
-        dictation.insertSaved()
-        let first = try await boxText(becoming: "hello")
+        // WebKit drops typed text until the page has said which element has focus,
+        // and another test's window can take the focus away. So dictate again while
+        // the box still holds `before`. Text that arrives wrong isn't retried.
+        func dictate(_ words: String, onto before: String) async throws -> String? {
+            _ = try await eventually {
+                guard try await boxText() == before else { return true }
+                _ = web.becomeFirstResponder()
+                guard try await focusBox() else { return false }
+                dictation.keep(words)
+                dictation.insertSaved()
+                guard dictation.savedText == nil else { return false }
+                return try await eventually(within: .seconds(3)) { try await boxText() != before }
+            }
+            return try await boxText()
+        }
+        let first = try await dictate("hello", onto: "")
         #expect(first == "hello")
         // A second dictation doesn't run into the first.
-        dictation.keep("from dictation")
-        dictation.insertSaved()
-        #expect(dictation.savedText == nil)
-        let second = try await boxText(becoming: "hello from dictation")
+        let second = try await dictate("from dictation", onto: "hello")
         #expect(second == "hello from dictation")
+        #expect(dictation.savedText == nil)
     }
 }
