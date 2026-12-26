@@ -247,3 +247,133 @@ struct ClipboardHistoryRecoveryTests {
         #expect(history.items[0].text == "newer")
     }
 }
+
+/// A clipboard read that finishes after the history was cleared, or after
+/// saving was switched, must not fill the history again.
+@MainActor
+struct ClipboardReadAfterClearingTests {
+    /// Holds each clipboard read open until the test lets it finish.
+    final class HeldReads {
+        private var waiting: CheckedContinuation<ClipboardCache.Snapshot, Never>?
+
+        func read() async -> ClipboardCache.Snapshot {
+            await withCheckedContinuation { waiting = $0 }
+        }
+
+        /// Waits until the cache is inside a read.
+        func waitForRead() async throws {
+            for _ in 0..<500 where waiting == nil { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(waiting != nil)
+        }
+
+        /// Ends the read with `text` as the clipboard's contents at change
+        /// `count`, by default the current one.
+        func finish(with text: String, at count: Int = UIPasteboard.general.changeCount) {
+            waiting?.resume(returning: ClipboardCache.Snapshot(
+                before: count, after: count, hasText: true, text: text, duration: 1,
+                wantsImage: false, image: nil, isConcealed: false, types: []
+            ))
+            waiting = nil
+        }
+    }
+
+    private func makeSettings() throws -> AppSettings {
+        AppSettings(defaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+    }
+
+    /// The cache only reads while the app is active, and gives up after a
+    /// few seconds otherwise, so a busy machine still launching the test app
+    /// must not make it skip the read.
+    private func makeCache(_ history: ClipboardHistory, _ settings: AppSettings, _ reads: HeldReads) async throws -> ClipboardCache {
+        for _ in 0..<600 where UIApplication.shared.applicationState != .active {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try #require(UIApplication.shared.applicationState == .active)
+        return ClipboardCache(history: history, settings: settings, reader: { _ in await reads.read() })
+    }
+
+    /// Waits until the read has been taken in, which also ends the refresh.
+    private func waitForSuggestion(_ text: String, in cache: ClipboardCache) async throws {
+        for _ in 0..<500 where cache.text != text { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(cache.text == text)
+    }
+
+    @Test func aReadThatFinishesAfterClearAllPutsNothingBack() async throws {
+        let history = ClipboardHistory(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let reads = HeldReads()
+        let cache = try await makeCache(history, try makeSettings(), reads)
+        history.record(text: "older")
+
+        cache.refresh(userInitiated: true)
+        try await reads.waitForRead()
+        history.clear()
+        reads.finish(with: "copied before clearing")
+
+        try await waitForSuggestion("copied before clearing", in: cache)
+        #expect(history.items.isEmpty)
+    }
+
+    @Test func aReadThatFinishesAfterSavingWasSwitchedOffAndOnPutsNothingIn() async throws {
+        let history = ClipboardHistory(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let settings = try makeSettings()
+        let reads = HeldReads()
+        let cache = try await makeCache(history, settings, reads)
+
+        cache.refresh(userInitiated: true)
+        try await reads.waitForRead()
+        settings.savesClipboardHistory = false
+        settings.savesClipboardHistory = true
+        reads.finish(with: "copied while saving was off")
+
+        try await waitForSuggestion("copied while saving was off", in: cache)
+        #expect(history.items.isEmpty)
+    }
+
+    @Test func aCopyMadeAfterClearAllDuringTheSameReadIsStillSaved() async throws {
+        let history = ClipboardHistory(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let reads = HeldReads()
+        let cache = try await makeCache(history, try makeSettings(), reads)
+
+        cache.refresh(userInitiated: true)
+        try await reads.waitForRead()
+        history.clear()
+        let countAtClear = UIPasteboard.general.changeCount
+        UIPasteboard.general.string = "copied after clearing"
+        for _ in 0..<100 where UIPasteboard.general.changeCount == countAtClear {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // The held read saw the clipboard as it was at the clear. The
+        // clipboard has moved on since, so the same refresh reads again.
+        reads.finish(with: "copied before clearing", at: countAtClear)
+        try await reads.waitForRead()
+        reads.finish(with: "copied after clearing")
+
+        try await waitForSuggestion("copied after clearing", in: cache)
+        #expect(history.items.map(\.text) == ["copied after clearing"])
+    }
+
+    @Test func aCopyAfterClearAllIsStillSaved() async throws {
+        let history = ClipboardHistory(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let reads = HeldReads()
+        let cache = try await makeCache(history, try makeSettings(), reads)
+
+        cache.refresh(userInitiated: true)
+        try await reads.waitForRead()
+        history.clear()
+        reads.finish(with: "copied before clearing")
+        try await waitForSuggestion("copied before clearing", in: cache)
+
+        // A new copy changes the clipboard, which starts a fresh read.
+        let countBefore = UIPasteboard.general.changeCount
+        UIPasteboard.general.string = "copied after clearing"
+        for _ in 0..<100 where UIPasteboard.general.changeCount == countBefore {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        cache.refresh(userInitiated: true)
+        try await reads.waitForRead()
+        reads.finish(with: "copied after clearing")
+
+        try await waitForSuggestion("copied after clearing", in: cache)
+        #expect(history.items.map(\.text) == ["copied after clearing"])
+    }
+}

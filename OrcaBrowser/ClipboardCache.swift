@@ -28,7 +28,9 @@ import UniformTypeIdentifiers
 @MainActor
 @Observable
 final class ClipboardCache {
-    static let shared = ClipboardCache()
+    static let shared = ClipboardCache(
+        history: .shared, settings: .shared, reader: { await ClipboardCache.read(readsImage: $0) }
+    )
 
     enum Access: String {
         case unknown, allowed, needsPermission
@@ -80,6 +82,9 @@ final class ClipboardCache {
     /// the Allow Paste prompt came up while it waited.
     @ObservationIgnored private var resignCount = 0
     @ObservationIgnored private var resignObserver: NSObjectProtocol?
+    @ObservationIgnored private let history: ClipboardHistory
+    @ObservationIgnored private let settings: AppSettings
+    @ObservationIgnored private let reader: @Sendable (_ readsImage: Bool) async -> Snapshot
 
     // The number restarts from `unknown`: earlier builds could wrongly save
     // `allowed`, and later ones `needsPermission` after a slow read at launch.
@@ -91,7 +96,14 @@ final class ClipboardCache {
     /// A read slower than this was probably waiting on the Allow Paste prompt.
     private static let promptThreshold = 0.3
 
-    private init() {
+    /// Tests pass their own `reader` to hold a read open.
+    init(
+        history: ClipboardHistory, settings: AppSettings,
+        reader: @escaping @Sendable (_ readsImage: Bool) async -> Snapshot
+    ) {
+        self.history = history
+        self.settings = settings
+        self.reader = reader
         resignObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -194,6 +206,10 @@ final class ClipboardCache {
         let count = UIPasteboard.general.changeCount
         guard count != cachedChangeCount, count != deniedChangeCount else { return }
         text = ""
+        // Clearing the history or switching saving during this refresh means
+        // what was on the clipboard then must not go into the history, though
+        // a copy made afterwards, which a retry may read, still should.
+        let resets = historyResets
         refreshTask = Task {
             defer { if !Task.isCancelled { refreshTask = nil } }
             var deniedCount: Int?
@@ -213,7 +229,7 @@ final class ClipboardCache {
                 // Incognito can start or end while the read is in flight.
                 let wasPrivate = isPrivate
                 let resignsBefore = resignCount
-                let snapshot = await Self.read(readsImage: access == .allowed)
+                let snapshot = await reader(access == .allowed)
                 // Cleared meanwhile (Incognito closed): what was read may be
                 // private, so neither show it nor remember it.
                 guard !Task.isCancelled else { return }
@@ -233,14 +249,14 @@ final class ClipboardCache {
                             cachedChangeCount = snapshot.after
                             deniedCount = nil
                             learnAccess(from: snapshot, afterPrompt: wasPrompted)
-                            remember(snapshot, wasPrivate: wasPrivate)
+                            remember(snapshot, wasPrivate: wasPrivate, since: resets)
                         }
                     } else if !snapshot.hasText {
                         text = ""
                         if !isImagePending {
                             cachedChangeCount = snapshot.after
                             deniedCount = nil
-                            remember(snapshot, wasPrivate: wasPrivate)
+                            remember(snapshot, wasPrivate: wasPrivate, since: resets)
                         }
                     } else {
                         deniedCount = snapshot.after
@@ -268,11 +284,20 @@ final class ClipboardCache {
         }
     }
 
-    private func remember(_ snapshot: Snapshot, wasPrivate: Bool) {
+    private var historyResets: (cleared: ClipboardHistoryReset, switched: ClipboardHistoryReset) {
+        (history.lastCleared, settings.clipboardHistorySwitched)
+    }
+
+    private func remember(
+        _ snapshot: Snapshot, wasPrivate: Bool,
+        since resets: (cleared: ClipboardHistoryReset, switched: ClipboardHistoryReset)
+    ) {
         lastTypes = snapshot.types
         lastWasConcealed = snapshot.isConcealed
-        guard snapshot.after != historyWriteCount, Self.shouldRemember(
-            isEnabled: AppSettings.shared.savesClipboardHistory,
+        guard history.lastCleared.allows(snapshot.after, readSince: resets.cleared),
+              settings.clipboardHistorySwitched.allows(snapshot.after, readSince: resets.switched),
+              snapshot.after != historyWriteCount, Self.shouldRemember(
+            isEnabled: settings.savesClipboardHistory,
             isConcealed: snapshot.isConcealed
         ) else { return }
         // While Incognito is showing, only items already in the history move
@@ -282,9 +307,9 @@ final class ClipboardCache {
             changeCount: snapshot.after, privateChangeCount: privateChangeCount
         )
         if let image = snapshot.image {
-            ClipboardHistory.shared.record(image: image, addsNew: addsNew)
+            history.record(image: image, addsNew: addsNew)
         } else if let text = snapshot.text {
-            ClipboardHistory.shared.record(text: text, addsNew: addsNew)
+            history.record(text: text, addsNew: addsNew)
         }
     }
 
@@ -320,7 +345,7 @@ final class ClipboardCache {
         UserDefaults.standard.set(newValue.rawValue, forKey: Self.accessKey)
     }
 
-    private struct Snapshot: Sendable {
+    struct Snapshot: Sendable {
         let before: Int
         let after: Int
         let hasText: Bool
