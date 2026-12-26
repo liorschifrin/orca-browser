@@ -91,6 +91,21 @@ class OneBuildAtATimeTests(unittest.TestCase):
                 self.assertEqual((first.wait(60), second.wait(60)), (143, 0))
                 self.assertEqual((self.base / 'order').read_text().split(), ['stopped', 'second'])
 
+    def test_stopping_just_as_the_lock_comes_free_means_it_never_runs(self):
+        # Holds up the shell that starts the command, which already has the lock.
+        slow = self.base / 'bin' / 'bash'
+        slow.parent.mkdir()
+        slow.write_text('#!/bin/bash\ntouch starting\nuntil [ -e go ]; do sleep 0.1; done\n'
+                        '/bin/bash "$@"\ntouch finished\n')
+        slow.chmod(0o755)
+        first = self.start('touch ran', PATH=f'{slow.parent}:{os.environ["PATH"]}')
+        self.wait_for('starting')
+        first.send_signal(signal.SIGTERM)
+        self.assertEqual(first.wait(60), 143)
+        (self.base / 'go').touch()
+        self.wait_for('finished')
+        self.assertFalse((self.base / 'ran').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
