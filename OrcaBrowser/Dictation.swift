@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import SwiftUI
 import UIKit
+import WebKit
 
 /// Dictation into whatever has the keyboard: the address field, a text box on
 /// a web page, a field in Settings.
@@ -70,7 +71,7 @@ final class Dictation {
     private(set) var isAppActive = true
     @ObservationIgnored private var pressStarted: Date?
     @ObservationIgnored private var stopsOnRelease = false
-    @ObservationIgnored private weak var target: UIResponder?
+    @ObservationIgnored private var target: Target?
     @ObservationIgnored private var autoStop: Task<Void, Never>?
     @ObservationIgnored private var wasInterrupted = false
     @ObservationIgnored private var backgroundTask = UIBackgroundTaskIdentifier.invalid
@@ -140,7 +141,7 @@ final class Dictation {
             speech.errorMessage = "Dictation isn't available in password fields."
             return
         }
-        target = responder
+        target = Target(responder)
         keepsListening = false
         stopsOnRelease = false
         wasInterrupted = false
@@ -273,12 +274,13 @@ final class Dictation {
     /// into whatever field happens to be around.
     /// So does text whose field has lost the keyboard while it was being
     /// transcribed: it's offered, not typed into the field tapped since.
-    private func deliver(_ text: String, into target: UIResponder?) {
-        guard !wasInterrupted, let target, target.isFirstResponder else {
+    /// On a web page, that includes moving to another text box on the same page.
+    func deliver(_ text: String, into target: Target?) {
+        guard !wasInterrupted, let target, target.hasFocus, let responder = target.responder else {
             if !isPrivate { keep(text) }
             return
         }
-        if !insert(text, into: target) {
+        if !insert(text, into: responder) {
             speech.errorMessage = "Tap a text field first, then dictate."
         }
     }
@@ -364,6 +366,101 @@ final class Dictation {
     }
 
     fileprivate static weak var found: UIResponder?
+
+    /// What dictation types into: the responder that had the keyboard and, on a
+    /// web page, the element that had focus. Every text box on a page shares
+    /// one responder, WebKit's content view, so it alone can't tell them apart.
+    struct Target {
+        private(set) weak var responder: UIResponder?
+        private let isWebPage: Bool
+        private weak var webView: WKWebView?
+        private let webElement: String?
+
+        init(_ responder: UIResponder) {
+            self.responder = responder
+            let webView = (responder as? UIView).flatMap { view in
+                sequence(first: view, next: \.superview).first { $0 is WKWebView } as? WKWebView
+            }
+            isWebPage = webView != nil
+            self.webView = webView
+            webElement = webView.flatMap(DictationWebFocus.element(in:))
+        }
+
+        /// The keyboard is still in the same field.
+        var hasFocus: Bool {
+            guard let responder, responder.isFirstResponder else { return false }
+            guard isWebPage else { return true }
+            guard let webView else { return false }
+            return DictationWebFocus.element(in: webView) == webElement
+        }
+    }
+}
+
+/// Tells dictation which element on a web page has focus, so words said into
+/// one text box don't go into another one tapped while they were being
+/// transcribed. Each element gets a name of its own the first time it takes
+/// focus; nothing about it leaves the page but that name.
+enum DictationWebFocus {
+    static let world = WKContentWorld.world(name: "OrcaDictation")
+    static let messageName = "dictationFocus"
+    /// The element that took focus last in each web view. A page in the
+    /// background (another tab, the other side of a split) can move focus
+    /// without the keyboard, so each page keeps its own.
+    private static let elements = NSMapTable<WKWebView, NSString>.weakToStrongObjects()
+
+    static func element(in webView: WKWebView) -> String? {
+        elements.object(forKey: webView) as String?
+    }
+
+    static let userScript = WKUserScript(
+        source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world
+    )
+
+    static func install(on controller: WKUserContentController) {
+        controller.addUserScript(userScript)
+        controller.add(Handler(), contentWorld: world, name: messageName)
+    }
+
+    /// Holds nothing, so the web view holding it keeps nothing else alive.
+    private final class Handler: NSObject, WKScriptMessageHandler {
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let name = message.body as? String, let webView = message.webView else { return }
+            DictationWebFocus.elements.setObject(name as NSString, forKey: webView)
+        }
+    }
+
+    /// Only focus the browser moved counts, not events a page makes up. The
+    /// element named is the one that really has focus, found down through
+    /// shadow roots. Focus moving inside a shadow root isn't heard outside
+    /// it, so each open root on the way is listened to as well. A closed
+    /// root shows only its host, so its fields are all one to this.
+    /// Listening on the window, before any page script, means a page that
+    /// stops focus events on their way down can't hide them.
+    /// Names are told apart across frames by a random part each frame picks.
+    private static let source = """
+    (function() {
+      var frame = Math.random().toString(36).slice(2);
+      var names = new WeakMap(), count = 0, heard = new WeakSet();
+      function listen(target) {
+        if (heard.has(target)) { return; }
+        heard.add(target);
+        target.addEventListener('focusin', report, true);
+      }
+      function report(event) {
+        if (!event.isTrusted) { return; }
+        var element = document.activeElement;
+        while (element && element.shadowRoot && element.shadowRoot.activeElement) {
+          listen(element.shadowRoot);
+          element = element.shadowRoot.activeElement;
+        }
+        element = element || event.target;
+        var name = names.get(element);
+        if (!name) { name = frame + ':' + (++count); names.set(element, name); }
+        window.webkit.messageHandlers.\(messageName).postMessage(name);
+      }
+      listen(window);
+    })();
+    """
 }
 
 extension UIResponder {
