@@ -223,7 +223,8 @@ acquire_main_lock() {
     local tries=0
     until mkdir "$SLOTS_DIR/.main-lock" 2>/dev/null; do
         tries=$((tries + 1))
-        if [[ $tries -gt 600 ]]; then
+        # Long enough for that build to have waited its own turn first.
+        if [[ $tries -gt 4200 ]]; then
             echo "Another main build seems stuck; remove $SLOTS_DIR/.main-lock if none is running." >&2
             exit 1
         fi
@@ -453,18 +454,27 @@ else
     trap - EXIT
 fi
 
+# The index store is what Xcode's editor searches. Nothing reads it from here,
+# and writing it costs about a sixth of a full build.
 derived="$root/build"
+# Debug only: a Release build is made to be shared, so it compiles from scratch.
+compile_cache=()
+if [[ "$configuration" == Debug && -f scripts/compile-cache.xcconfig ]]; then
+    compile_cache=(-xcconfig scripts/compile-cache.xcconfig)
+fi
 log="$derived/ship-to-phone.log"
 mkdir -p "$derived"
 echo "Building $branch @ $commit as $slot_name ($configuration)..."
-if ! xcodebuild \
+if ! "$caller_root/scripts/one-build-at-a-time.sh" xcodebuild \
         -project OrcaBrowser.xcodeproj \
         -scheme OrcaBrowser \
         -configuration "$configuration" \
         -destination 'generic/platform=iOS' \
         -derivedDataPath "$derived" \
+        ${compile_cache[@]+"${compile_cache[@]}"} \
         -skipPackagePluginValidation \
         -allowProvisioningUpdates \
+        COMPILER_INDEX_STORE_ENABLE=NO \
         ${settings[@]+"${settings[@]}"} \
         build >"$log" 2>&1; then
     grep -E "error:|BUILD FAILED" "$log" | head -20 >&2 || true

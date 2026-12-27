@@ -54,6 +54,8 @@ struct IncognitoWindowTests {
             .domain: "incognito-window-test.invalid", .path: "/", .name: "shared", .value: "1"
         ]))
         await dataStore.httpCookieStore.setCookie(cookie)
+        // Stored before the tab closes, so losing it can only be the close's doing.
+        try #require(try await eventually { await dataStore.httpCookieStore.allCookies().contains { $0.name == "shared" } })
         let first = try #require(store.selectedTab)
         openPage(in: first)
         store.open("about:blank")
