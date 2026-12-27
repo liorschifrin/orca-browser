@@ -434,6 +434,8 @@ enum DictationWebFocus {
     /// shadow roots. Focus moving inside a shadow root isn't heard outside
     /// it, so each open root on the way is listened to as well. A closed
     /// root shows only its host, so its fields are all one to this.
+    /// Listening on the window, before any page script, means a page that
+    /// stops focus events on their way down can't hide them.
     /// Names are told apart across frames by a random part each frame picks.
     private static let source = """
     (function() {
@@ -456,7 +458,7 @@ enum DictationWebFocus {
         if (!name) { name = frame + ':' + (++count); names.set(element, name); }
         window.webkit.messageHandlers.\(messageName).postMessage(name);
       }
-      listen(document);
+      listen(window);
     })();
     """
 }

@@ -185,6 +185,16 @@ struct DictationWebTests {
         try await expectOffered(from: "\(root).getElementById('a')", to: "\(root).getElementById('b')", in: web)
     }
 
+    @Test func aPageStoppingFocusEventsCannotHideTheMove() async throws {
+        let web = try await page("""
+            <html><body><input id=a type=text><input id=b type=text><script>
+            window.addEventListener('focusin', function(event) { event.stopPropagation(); }, true);
+            </script></body></html>
+            """)
+        defer { web.removeFromSuperview() }
+        try await expectOffered(from: Self.a, to: Self.b, in: web)
+    }
+
     @Test func incognitoDropsWordsForABoxLeftWhileTranscribing() async throws {
         let web = try await page()
         defer { web.removeFromSuperview() }
