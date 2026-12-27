@@ -19,7 +19,9 @@ builds make each other's tests time out, so:
 - Leave the full suite to CI, which runs it on every PR. Run `--all` here only
   for changes that reach across the app, and once, not after every edit.
 - Any other `xcodebuild` goes through `scripts/one-build-at-a-time.sh`, with
-  `-derivedDataPath build`. A new build folder compiles everything again.
+  `-derivedDataPath build -xcconfig scripts/compile-cache.xcconfig`. The second
+  reuses what other worktrees compiled; a new build folder without it compiles
+  everything again.
 - To see more output, read `build/tests.log`. Don't run the tests again for it.
 - If a test fails that your change doesn't touch, run that one test again, not
   the whole suite.
