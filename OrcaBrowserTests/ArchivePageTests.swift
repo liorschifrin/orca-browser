@@ -30,4 +30,24 @@ struct ArchivePageTests {
         #expect(!ArchivePage.isArticle(URL(string: "https://www.example.com/")!, signals: .init(ogType: "article")))
         #expect(!ArchivePage.isArticle(URL(string: "https://archive.ph/abc12")!, signals: .init(ogType: "article")))
     }
+
+    @Test(arguments: [
+        "https://www.instagram.com/p/abc123/", "https://x.com/someone/status/1", "https://mobile.twitter.com/someone/status/1",
+        "https://www.facebook.com/someone/posts/1", "https://old.reddit.com/r/swift/comments/1/a_post/",
+    ])
+    func socialSitesAreNeverArticles(_ address: String) {
+        let signals = ArchivePage.ArticleSignals(
+            ogType: "article", schemaTypes: ["Article"], hasPublishedTime: true, articleWords: 800
+        )
+        #expect(!ArchivePage.isArticle(URL(string: address)!, signals: signals))
+    }
+
+    @Test func sitesThatOnlyEndLikeASocialSiteStillCount() {
+        #expect(ArchivePage.isArticle(URL(string: "https://www.netflix.com/a-story")!, signals: .init(ogType: "article")))
+    }
+
+    @Test func forumPostsAreNotArticles() {
+        #expect(!ArchivePage.isArticle(story, signals: .init(ogType: "article", schemaTypes: ["DiscussionForumPosting"])))
+        #expect(ArchivePage.isArticle(story, signals: .init(schemaTypes: ["NewsArticle", "DiscussionForumPosting"])))
+    }
 }
