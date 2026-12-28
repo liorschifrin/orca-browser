@@ -50,13 +50,34 @@ enum ArchivePage {
         "techarticle", "report", "liveblogposting",
     ]
 
+    /// What social sites and forums call a post.
+    private nonisolated static let postTypes: Set<String> = ["socialmediaposting", "discussionforumposting"]
+
+    /// Social sites mark plain posts as articles for link previews, so their
+    /// marks mean nothing. Subdomains count too.
+    private nonisolated static let socialSites: Set<String> = [
+        "instagram.com", "x.com", "twitter.com", "facebook.com", "threads.com", "threads.net",
+        "tiktok.com", "youtube.com", "youtu.be", "reddit.com", "linkedin.com", "pinterest.com",
+        "snapchat.com", "bsky.app", "mastodon.social", "discord.com", "twitch.tv", "quora.com",
+        "t.me", "whatsapp.com", "vk.com",
+    ]
+
+    private nonisolated static func isSocialSite(_ page: URL) -> Bool {
+        guard let host = page.host()?.lowercased() else { return false }
+        return socialSites.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
     /// Sites mark articles for link previews and search engines, so those
     /// marks come first. Pages without any still count when they hold one
-    /// long `<article>`. A site's front page is never an article.
+    /// long `<article>`. A site's front page is never an article, and neither
+    /// is a post on a social site or forum.
     nonisolated static func isArticle(_ page: URL, signals: ArticleSignals) -> Bool {
-        guard isArchivable(page), page.path() != "/", !page.path().isEmpty else { return false }
+        guard isArchivable(page), page.path() != "/", !page.path().isEmpty,
+              !isSocialSite(page) else { return false }
+        let schemaTypes = Set(signals.schemaTypes.map { $0.lowercased() })
+        if !schemaTypes.isDisjoint(with: articleTypes) { return true }
+        if !schemaTypes.isDisjoint(with: postTypes) { return false }
         if signals.ogType.lowercased() == "article" { return true }
-        if signals.schemaTypes.contains(where: { articleTypes.contains($0.lowercased()) }) { return true }
         if signals.hasPublishedTime { return true }
         return signals.articleWords >= 300
     }
